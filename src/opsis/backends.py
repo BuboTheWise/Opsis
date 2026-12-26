@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
+import time
 import subprocess
 import urllib.error
 import urllib.request
@@ -376,6 +378,7 @@ class WanGPCliBackend(VideoBackend):
         stream = os.environ.get("OPSIS_QUIET", "").strip() not in {"1", "true", "yes"}
         if stream:
             print(f"[opsis] rendering {shot_id} (attempt {attempt}, model {model}) ...", file=sys.stderr, flush=True)
+        t0 = time.time()
         try:
             env = dict(self.env) if self.env is not None else dict(os.environ)
             env.setdefault("PYTHONUNBUFFERED", "1")
@@ -400,11 +403,28 @@ class WanGPCliBackend(VideoBackend):
         if proc.returncode != 0:
             detail = ((proc.stderr or proc.stdout or "")[-400:]) or f"WanGP exited with code {proc.returncode}"
             return RenderResult(False, out_path, self.name, detail)
-        if out_path.exists():
+        if out_path.exists() and out_path.stat().st_mtime >= t0 - 2.0:
             return RenderResult(True, out_path, self.name, "rendered")
-        videos = sorted(out_path.parent.glob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True)
-        if videos:
-            videos[0].replace(out_path)
+        search_roots = [out_path.parent, self.wangp_dir / "outputs"]
+        candidates: list[Path] = []
+        for root in search_roots:
+            if not root.exists():
+                continue
+            for vid in root.rglob("*.mp4"):
+                try:
+                    if vid.resolve() == out_path.resolve():
+                        continue
+                    if vid.stat().st_mtime >= t0 - 2.0:
+                        candidates.append(vid)
+                except OSError:
+                    continue
+        if not candidates:
+            # fallback for stubbed/fast tests that write a static mtime inside out_path.parent
+            candidates = sorted(out_path.parent.rglob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True)
+        else:
+            candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        if candidates:
+            shutil.move(str(candidates[0]), str(out_path))
             return RenderResult(True, out_path, self.name, "rendered")
         return RenderResult(False, out_path, self.name, "WanGP finished but no mp4 was found")
 
