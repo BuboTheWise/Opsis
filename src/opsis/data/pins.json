@@ -13,7 +13,13 @@
       "role": "fast 720p text/image-to-video drafts",
       "profiles": [
         "24gb-3090",
-        "16gb"
+        "16gb",
+        "nvidia-24g",
+        "nvidia-16g",
+        "nvidia-12g",
+        "amd-rocm-24g",
+        "amd-rocm-16g",
+        "bc250-16g"
       ]
     },
     "wan2.2-t2v-a14b": {
@@ -21,7 +27,9 @@
       "license": "Apache-2.0",
       "role": "A14B text-to-video; use FP8 weights on 24 GB",
       "profiles": [
-        "24gb-3090"
+        "24gb-3090",
+        "nvidia-24g",
+        "amd-rocm-24g"
       ]
     },
     "wan2.2-i2v-a14b": {
@@ -29,7 +37,9 @@
       "license": "Apache-2.0",
       "role": "A14B image-to-video from keyframes; use FP8 weights on 24 GB",
       "profiles": [
-        "24gb-3090"
+        "24gb-3090",
+        "nvidia-24g",
+        "amd-rocm-24g"
       ]
     },
     "wan2.2-s2v-14b": {
@@ -37,7 +47,9 @@
       "license": "Apache-2.0",
       "role": "audio-driven lip-sync for vocal close-ups",
       "profiles": [
-        "24gb-3090"
+        "24gb-3090",
+        "nvidia-24g",
+        "amd-rocm-24g"
       ]
     },
     "lightx2v-wan2.2-4step": {
@@ -45,7 +57,9 @@
       "license": "Apache-2.0",
       "role": "optional 4-step LoRA for A14B",
       "profiles": [
-        "24gb-3090"
+        "24gb-3090",
+        "nvidia-24g",
+        "amd-rocm-24g"
       ]
     },
     "qwen-image": {
@@ -55,7 +69,10 @@
       "optional": true,
       "profiles": [
         "24gb-3090",
-        "16gb"
+        "16gb",
+        "nvidia-24g",
+        "nvidia-16g",
+        "amd-rocm-24g"
       ]
     },
     "flux-schnell": {
@@ -64,7 +81,8 @@
       "role": "optional keyframe stills",
       "optional": true,
       "profiles": [
-        "24gb-3090"
+        "24gb-3090",
+        "nvidia-24g"
       ]
     }
   },
@@ -96,6 +114,84 @@
       "fps": 24,
       "offload": true,
       "note": "Print the install plan only. Do not clone engines or download weights."
+    },
+    "nvidia-24g": {
+      "vram_gb": 24,
+      "backend": "cuda",
+      "default_models": [
+        "wan2.2-ti2v-5b",
+        "wan2.2-i2v-a14b",
+        "lightx2v-wan2.2-4step"
+      ],
+      "resolution": "832x480",
+      "fps": 24,
+      "offload": false,
+      "mmgp": "3/4"
+    },
+    "nvidia-16g": {
+      "vram_gb": 16,
+      "backend": "cuda",
+      "default_models": [
+        "wan2.2-ti2v-5b"
+      ],
+      "resolution": "832x480",
+      "fps": 24,
+      "offload": true,
+      "mmgp": "4"
+    },
+    "nvidia-12g": {
+      "vram_gb": 12,
+      "backend": "cuda",
+      "default_models": [
+        "wan2.2-ti2v-5b"
+      ],
+      "resolution": "832x480",
+      "fps": 24,
+      "offload": true,
+      "mmgp": "5"
+    },
+    "amd-rocm-24g": {
+      "vram_gb": 24,
+      "backend": "rocm",
+      "default_models": [
+        "wan2.2-ti2v-5b",
+        "wan2.2-i2v-a14b"
+      ],
+      "resolution": "832x480",
+      "fps": 24,
+      "offload": false
+    },
+    "amd-rocm-16g": {
+      "vram_gb": 16,
+      "backend": "rocm",
+      "default_models": [
+        "wan2.2-ti2v-5b"
+      ],
+      "resolution": "832x480",
+      "fps": 24,
+      "offload": true
+    },
+    "bc250-16g": {
+      "vram_gb": 16,
+      "backend": "rocm",
+      "unified_memory": true,
+      "default_models": [
+        "wan2.2-ti2v-5b"
+      ],
+      "resolution": "832x480",
+      "fps": 24,
+      "offload": true,
+      "mmgp": "low-vram",
+      "strict_ollama_handoff": true
+    },
+    "cpu-orchestrator": {
+      "vram_gb": 0,
+      "backend": "cpu",
+      "default_models": [],
+      "resolution": "832x480",
+      "fps": 24,
+      "offload": true,
+      "note": "Lightweight install for storyboard, QA, assemble, and remote handoff. No CUDA or ROCm PyTorch wheels."
     }
   }
 }

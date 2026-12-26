@@ -133,9 +133,15 @@ class WanGPCliBackend(VideoBackend):
 
     name = "wangp-cli"
 
-    def __init__(self, wangp_dir: str | Path | None = None, python_exe: str | None = None) -> None:
+    def __init__(
+        self,
+        wangp_dir: str | Path | None = None,
+        python_exe: str | None = None,
+        env: dict[str, str] | None = None,
+    ) -> None:
         self.wangp_dir = Path(wangp_dir or os.environ.get("OPSIS_WANGP_DIR") or "engines/Wan2GP")
         self.python_exe = python_exe or os.environ.get("OPSIS_WANGP_PYTHON") or "python3"
+        self.env = env
 
     def export_queue(self, shot: dict[str, Any], board: dict[str, Any], queue_path: Path) -> Path:
         settings = wangp_settings_for_shot(shot, board)
@@ -160,7 +166,15 @@ class WanGPCliBackend(VideoBackend):
             "--output-dir", str(out_path.parent),
         ]
         try:
-            proc = subprocess.run(cmd, cwd=str(self.wangp_dir), check=False, capture_output=True, text=True, timeout=3600)
+            proc = subprocess.run(
+                cmd,
+                cwd=str(self.wangp_dir),
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=3600,
+                env=self.env,
+            )
         except (OSError, subprocess.TimeoutExpired) as exc:
             return RenderResult(False, out_path, self.name, str(exc))
         if proc.returncode != 0:
@@ -242,7 +256,7 @@ def get_backend(name: str, **kwargs: Any) -> VideoBackend:
     if key == "mock":
         return MockVideoBackend()
     if key in {"wangp-cli", "wangp"}:
-        return WanGPCliBackend(wangp_dir=kwargs.get("wangp_dir"))
+        return WanGPCliBackend(wangp_dir=kwargs.get("wangp_dir"), env=kwargs.get("env"))
     if key == "wangp-mcp":
         return WanGPMcpBackend(endpoint=kwargs.get("endpoint"))
     if key == "comfyui":

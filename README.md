@@ -15,8 +15,9 @@ It is meant to sit beside [Pithos](https://github.com/BuboTheWise/Pithos), [Kryp
 ## Quickstart
 
 ```bash
-./bootstrap.sh --profile 24gb-3090
+./bootstrap.sh
 opsis doctor --json
+opsis profiles --json
 opsis storyboard --melos-manifest manifest.json --lyrics lyrics.txt --out shots.json --json
 opsis produce shots.json --out-dir runs/demo --backend wangp-cli --json
 opsis assemble --storyboard shots.json --clips-dir runs/demo --audio track.mp3 --out final.mp4 --json
@@ -25,11 +26,55 @@ opsis assemble --storyboard shots.json --clips-dir runs/demo --audio track.mp3 -
 Offline check, with no downloads:
 
 ```bash
-./bootstrap.sh --dry-run --skip-models --profile 24gb-3090
+./bootstrap.sh --dry-run --skip-models
+./bootstrap.sh --list-profiles
 opsis produce shots.json --out-dir runs/demo --backend mock --json
 ```
 
 `opsis produce` is the closed-loop default. It unloads Ollama, renders each shot, runs shot QA, re-seeds only the failed shots, records every attempt in `manifest.json`, and refuses to ship if any shot fails every attempt (exit code 3).
+
+## Hardware profiles
+
+`./bootstrap.sh` detects GPUs and picks a profile automatically. It chooses the supported GPU with the most memory. If more than one GPU is present, it prints every detected GPU, the selected profile, and the override flags.
+
+Detection does not fail when a probe is missing:
+
+- NVIDIA: `nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader,nounits`
+- AMD BC-250 / Cyan Skillfish (`gfx1013`): `rocminfo`, `lspci`, `rocm-smi`, and `/sys/class/drm/card*/device/` (AMD vendor `0x1002`, device IDs `0x13fe`, `0x13f9`, `0x13fa`, or a `bc-250` / `cyan skillfish` name). Usable memory comes from `/proc/meminfo` because the BIOS VRAM carve-out is small.
+- Discrete AMD ROCm: `rocm-smi`, `rocminfo`, and `mem_info_vram_total`
+- No supported CUDA or ROCm GPU, including an Intel iGPU only: `cpu-orchestrator`
+
+| Profile | Hardware | Install and render |
+|---|---|---|
+| `nvidia-24g` | NVIDIA with at least 22 GB VRAM, such as RTX 3090 / 4090 | CUDA PyTorch. Wan 2.2 14B FP8, image-to-video, and S2V. WanGP MMGP profile 3/4 |
+| `nvidia-16g` | NVIDIA with 14–21 GB VRAM | CUDA PyTorch. Wan 2.2 14B quantized or 5B, heavier MMGP offload |
+| `nvidia-12g` | NVIDIA with 8–13 GB VRAM | CUDA PyTorch. Wan 2.2 TI2V-5B, aggressive offload |
+| `amd-rocm-24g` | Discrete AMD ROCm with at least 20 GB VRAM | ROCm PyTorch. Wan 2.2 14B / 5B |
+| `amd-rocm-16g` | Discrete AMD ROCm with 12–19 GB VRAM | ROCm PyTorch. Wan 2.2 TI2V-5B or offloaded 14B |
+| `bc250-16g` | AMD BC-250 / Cyan Skillfish `gfx1013`, 16 GB unified memory | ROCm PyTorch, `gfx1013` environment hints, conservative memory budget, Wan 2.2 TI2V-5B at 480p–704p. Ollama is unloaded with `keep_alive: 0` before every render so a standalone 16 GB Pithos box can run end to end |
+| `cpu-orchestrator` | No CUDA/ROCm GPU | Installs `opsis` and `ffmpeg` only. No CUDA or ROCm PyTorch wheels. Use `storyboard`, `qa`, `assemble`, and SSH/remote handoff |
+
+Legacy aliases: `24gb-3090` means `nvidia-24g`, and `16gb` means `nvidia-16g`. `plan-only` still prints the install plan and exits.
+
+The resolved `profile`, `gpu_index`, `backend`, and `device_env` are written to `~/.config/opsis/config.json`. `OPSIS_CONFIG` overrides that file path. Otherwise `XDG_CONFIG_HOME` is honored. Dry runs and `--list-profiles` do not write the file.
+
+Overrides, on both `bootstrap.sh` and the `opsis` CLI:
+
+```bash
+./bootstrap.sh --list-profiles
+./bootstrap.sh --profile nvidia-24g --gpu 1
+./bootstrap.sh --gpu 0
+OPSIS_PROFILE=bc250-16g OPSIS_GPU=0 ./bootstrap.sh
+opsis profiles --json
+opsis doctor --json --profile nvidia-12g --gpu 0
+opsis produce shots.json --out-dir runs/demo --backend wangp-cli --profile nvidia-24g --gpu 1 --json
+```
+
+Precedence is the command flag, then `OPSIS_PROFILE` / `OPSIS_GPU`, then the saved config for `opsis` commands, then autodetection. `bootstrap.sh` redetects by default and does not reuse a saved config.
+
+When a GPU index is selected, WanGP is started with `CUDA_VISIBLE_DEVICES=<index>` on NVIDIA, or `HIP_VISIBLE_DEVICES=<index>` and `ROCR_VISIBLE_DEVICES=<index>` on AMD and BC-250, plus the profile environment hints.
+
+A BC-250 is a render host, not only a planner. `cpu-orchestrator` is the laptop or orchestrator profile.
 
 ## Hardware tiers
 
@@ -43,15 +88,33 @@ Keyframe stills, when you want them, come from Apache 2.0 Qwen-Image or FLUX.1-s
 
 Clips are short on purpose: about 5–8 seconds at 24 fps, typically 832x480, then stitched on the beat grid.
 
+## Shot preview
+
+Use a subset of shots to check look and timing before rendering a whole song.
+
+```bash
+opsis produce shots.json --out-dir runs/preview --backend wangp-cli --test --json
+opsis produce shots.json --out-dir runs/preview --backend wangp-cli --test 1 --json
+opsis produce shots.json --out-dir runs/preview --backend wangp-cli --shots 001,010,032 --json
+```
+
+- `--test` with no number renders only the first 3 shots.
+- `--test N` renders only the first `N` shots. `N` must be greater than 0.
+- `--shots` takes comma-separated shot IDs. `001` matches `shot-001`. An unknown ID exits 2.
+- `--test` and `--shots` cannot be used together.
+
+When audio assembly runs for a preview, the soundtrack is cut to the selected shots. Contiguous shots, including `--test`, use one span from the first selected start to the last selected end. Non-contiguous `--shots` are sliced per shot and concatenated. The result is a playable mini-preview MP4 with synced audio.
+
 ## CLI
 
 | Verb | What it does |
 |---|---|
-| `opsis doctor` | Checks nvidia-smi, ffmpeg/ffprobe, WanGP, Ollama, and free disk |
+| `opsis doctor` | Checks GPUs, the selected hardware profile, ffmpeg/ffprobe, WanGP, Ollama, and free disk. Accepts `--profile` and `--gpu` |
+| `opsis profiles` | Lists hardware profiles, detected GPUs, and the selected profile. Accepts `--profile`, `--gpu`, and `--json` |
 | `opsis bootstrap` | Calls `bootstrap.sh` |
 | `opsis storyboard` | Builds `opsis-storyboard/1` `shots.json` from a Melos manifest and/or audio |
 | `opsis qa` | Checks one clip for black frames, frozen motion, flicker, duration, size, and fps |
-| `opsis produce` | Closed-loop render, QA, retry, and assemble |
+| `opsis produce` | Closed-loop render, QA, retry, and assemble. Accepts `--profile`, `--gpu`, `--test [N]`, and `--shots` |
 | `opsis assemble` | Trims to the shot windows, concatenates, muxes audio, strips metadata |
 
 Every verb accepts `--json`.

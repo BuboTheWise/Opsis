@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from opsis.hardware import HardwareError, resolve_selection
 from opsis.vram import list_loaded_ollama_models
 
 
@@ -63,7 +64,12 @@ def find_wangp(install_dir: str | Path | None = None) -> Path | None:
     return None
 
 
-def run_doctor(install_dir: str | Path | None = None, ollama_url: str | None = None) -> dict[str, Any]:
+def run_doctor(
+    install_dir: str | Path | None = None,
+    ollama_url: str | None = None,
+    profile: str | None = None,
+    gpu: str | int | None = None,
+) -> dict[str, Any]:
     root = Path(install_dir) if install_dir else Path.cwd()
     ffmpeg = _which("ffmpeg")
     ffprobe = _which("ffprobe")
@@ -71,10 +77,26 @@ def run_doctor(install_dir: str | Path | None = None, ollama_url: str | None = N
     reachable, models = list_loaded_ollama_models(ollama_url)
     nvidia = _nvidia()
     disk = _disk(root if root.exists() else Path.cwd())
+    try:
+        selection = resolve_selection(profile=profile, gpu=gpu, use_config=True)
+        hardware = {
+            "ok": True,
+            "profile": selection["profile"],
+            "gpu_index": selection["gpu_index"],
+            "backend": selection["backend"],
+            "device_env": selection["device_env"],
+            "source": selection["source"],
+            "gpus": selection["gpus"],
+            "override_hint": selection["override_hint"],
+        }
+    except HardwareError as exc:
+        hardware = {"ok": False, "error": str(exc), "gpus": []}
+        selection = {"profile": None, "backend": None}
     checks = {
         "ffmpeg": {"ok": bool(ffmpeg), "found": bool(ffmpeg)},
         "ffprobe": {"ok": bool(ffprobe), "found": bool(ffprobe)},
         "nvidia": nvidia,
+        "hardware": hardware,
         "wangp": {"ok": wangp is not None, "found": wangp is not None},
         "ollama": {"ok": True, "reachable": reachable, "loaded_models": len(models)},
         "disk": disk,
@@ -82,16 +104,22 @@ def run_doctor(install_dir: str | Path | None = None, ollama_url: str | None = N
     # GPU and WanGP are warnings on a planning host, not hard failures for the CLI itself.
     required_ok = bool(ffmpeg and ffprobe and disk["ok"])
     warnings = []
-    if not nvidia.get("ok"):
-        warnings.append("No NVIDIA GPU detected. Use the mock backend, or install on a 24 GB GPU host.")
-    if wangp is None:
-        warnings.append("WanGP is not installed yet. Run ./bootstrap.sh --profile 24gb-3090.")
+    if hardware.get("profile") == "cpu-orchestrator":
+        warnings.append("No supported CUDA or ROCm GPU detected. Profile cpu-orchestrator can storyboard, QA, assemble, and hand off renders.")
+    elif not hardware.get("ok"):
+        warnings.append(str(hardware.get("error") or "Hardware selection failed."))
+    if wangp is None and hardware.get("profile") != "cpu-orchestrator":
+        warnings.append("WanGP is not installed yet. Run ./bootstrap.sh to autodetect a hardware profile.")
     if not reachable:
         warnings.append("Ollama is not reachable. VRAM handoff will be skipped.")
     return {
-        "ok": required_ok,
+        "ok": required_ok and bool(hardware.get("ok", True)),
         "checks": checks,
         "warnings": warnings,
+        "profile": hardware.get("profile"),
+        "gpu_index": hardware.get("gpu_index"),
+        "backend": hardware.get("backend"),
+        "device_env": hardware.get("device_env") or {},
     }
 
 

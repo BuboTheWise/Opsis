@@ -6,14 +6,91 @@ import copy
 from pathlib import Path
 from typing import Any
 
-from opsis.assemble import assemble_video
-from opsis.backends import VideoBackend, get_backend
+from opsis.assemble import assemble_video, slice_preview_audio
+from opsis.backends import VideoBackend, WanGPCliBackend, get_backend
+from opsis.hardware import HardwareError, apply_device_env, resolve_selection
+from opsis.vram import unload_ollama_models
 from opsis.provenance import build_manifest, safe_relpath, sha256_file, write_manifest
 from opsis.qa import evaluate_shot
 from opsis.schema import load_json, validate_storyboard
 from opsis.vram import vram_handoff
 
 EXIT_QA_FAILED = 3
+
+class ShotSelectionError(ValueError):
+    """Raised when --test or --shots cannot be applied."""
+
+
+def _normalize_shot_token(token: str) -> str:
+    return token.strip()
+
+
+def resolve_shot_id(token: str, shots: list[dict[str, Any]]) -> str | None:
+    wanted = _normalize_shot_token(token)
+    if not wanted:
+        return None
+    ids = [str(shot["id"]) for shot in shots]
+    if wanted in ids:
+        return wanted
+    prefixed = wanted if wanted.startswith("shot-") else f"shot-{wanted}"
+    if prefixed in ids:
+        return prefixed
+    # Accept a bare numeric suffix such as 1 for shot-001.
+    if wanted.isdigit():
+        numeric = [sid for sid in ids if sid.rsplit("-", 1)[-1].isdigit() and int(sid.rsplit("-", 1)[-1]) == int(wanted)]
+        if len(numeric) == 1:
+            return numeric[0]
+    suffix = [sid for sid in ids if sid.endswith(wanted) or sid.endswith("-" + wanted)]
+    if len(suffix) == 1:
+        return suffix[0]
+    return None
+
+
+def select_preview_shots(
+    board: dict[str, Any],
+    *,
+    test_count: int | None = None,
+    shot_ids: str | list[str] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    shots = list(board["shots"])
+    if test_count is not None and shot_ids:
+        raise ShotSelectionError("--test and --shots cannot be used together")
+    if test_count is None and not shot_ids:
+        return shots, None
+    if test_count is not None:
+        if int(test_count) <= 0:
+            raise ShotSelectionError("--test must be a positive integer")
+        chosen = shots[: int(test_count)]
+        return chosen, {
+            "mode": "test",
+            "requested": int(test_count),
+            "shot_ids": [shot["id"] for shot in chosen],
+        }
+    if isinstance(shot_ids, str):
+        tokens = [part.strip() for part in shot_ids.split(",") if part.strip()]
+    else:
+        tokens = [str(part).strip() for part in (shot_ids or []) if str(part).strip()]
+    if not tokens:
+        raise ShotSelectionError("--shots needs at least one shot id")
+    resolved: list[str] = []
+    unknown: list[str] = []
+    for token in tokens:
+        match = resolve_shot_id(token, shots)
+        if match is None:
+            unknown.append(token)
+        elif match not in resolved:
+            resolved.append(match)
+    if unknown:
+        known = ", ".join(str(shot["id"]) for shot in shots)
+        raise ShotSelectionError("unknown shot id: " + ", ".join(unknown) + ". Known shot ids: " + known)
+    chosen = [shot for shot in shots if shot["id"] in set(resolved)]
+    return chosen, {
+        "mode": "shots",
+        "requested": tokens,
+        "shot_ids": [shot["id"] for shot in chosen],
+    }
+
+
 
 
 def _adjust_failed_shot(shot: dict[str, Any], attempt: int, codes: list[str]) -> dict[str, Any]:
@@ -45,13 +122,27 @@ def produce(
     ollama_url: str | None = None,
     restore_ollama: bool = True,
     assemble: bool = True,
+    profile: str | None = None,
+    gpu: str | int | None = None,
+    test_count: int | None = None,
+    shot_ids: str | list[str] | None = None,
 ) -> tuple[dict[str, Any], int]:
     board_path = Path(storyboard_path)
     board = validate_storyboard(load_json(board_path))
+    selected_shots, preview = select_preview_shots(board, test_count=test_count, shot_ids=shot_ids)
+    render_board = copy.deepcopy(board)
+    render_board["shots"] = selected_shots
     out = Path(out_dir)
     shots_dir = out / "shots"
     shots_dir.mkdir(parents=True, exist_ok=True)
-    engine = backend or get_backend(backend_name)
+    try:
+        selection = resolve_selection(profile=profile, gpu=gpu, use_config=True)
+    except HardwareError:
+        raise
+    engine = backend or get_backend(backend_name, env=apply_device_env(selection))
+    if isinstance(engine, WanGPCliBackend) and engine.env is None:
+        engine.env = apply_device_env(selection)
+    strict_handoff = bool(selection.get("strict_ollama_handoff"))
 
     attempts: list[dict[str, Any]] = []
     chosen: dict[str, Path] = {}
@@ -59,11 +150,13 @@ def produce(
     next_actions: list[str] = []
 
     with vram_handoff(enabled=unload_ollama, base_url=ollama_url, restore=restore_ollama) as vram_report:
-        for original in board["shots"]:
+        for original in render_board["shots"]:
             shot = copy.deepcopy(original)
             passed_path: Path | None = None
             best_path: Path | None = None
             for attempt in range(1, max_attempts + 1):
+                if strict_handoff and unload_ollama:
+                    unload_ollama_models(base_url=ollama_url)
                 clip = shots_dir / f"{shot['id']}-a{attempt}.mp4"
                 rendered = engine.render_shot(shot, clip, attempt, board)
                 if not rendered.ok or not clip.exists():
@@ -125,12 +218,20 @@ def produce(
     elif failed_shots and allow_best_effort:
         status = "best_effort"
         next_actions.append("Best-effort assembly includes shots that never passed QA. Review before publishing.")
-    if (not failed_shots or allow_best_effort) and assemble and len(chosen) == len(board["shots"]):
+    if (not failed_shots or allow_best_effort) and assemble and len(chosen) == len(render_board["shots"]):
+        preview_audio = audio
+        if preview is not None and audio is not None:
+            preview_audio = slice_preview_audio(
+                audio,
+                render_board["shots"],
+                out / ".assemble" / "preview-audio.wav",
+                storyboard_ids=[shot["id"] for shot in board["shots"]],
+            )
         assembled = assemble_video(
-            board,
+            render_board,
             chosen,
             final_path,
-            audio=audio,
+            audio=preview_audio,
             work_dir=out / ".assemble",
             attempts=attempts,
             manifest_path=out / "manifest.json",
@@ -158,6 +259,14 @@ def produce(
                 "unloaded": list(vram_report.get("unloaded") or []),
                 "reachable": vram_report.get("reachable"),
                 "skipped": bool(vram_report.get("skipped")),
+                "strict_before_each_render": strict_handoff,
+            },
+            "preview": preview,
+            "hardware_selection": {
+                "profile": selection.get("profile"),
+                "gpu_index": selection.get("gpu_index"),
+                "backend": selection.get("backend"),
+                "device_env": selection.get("device_env") or {},
             },
         },
     )

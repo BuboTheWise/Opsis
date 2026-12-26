@@ -22,7 +22,7 @@ A lyric line marked `[close-up]` sets `lip_sync` and selects `wan2.2-s2v-14b`. `
 - `schema`: `opsis-job/1`
 - `storyboard`: path to shots.json
 - `backend`: `mock`, `wangp-cli`, `wangp-mcp`, or `comfyui`
-- `profile`: `24gb-3090`, `16gb`, or `plan-only`
+- `profile`: `24gb-3090`, `16gb`, `plan-only`, `nvidia-24g`, `nvidia-16g`, `nvidia-12g`, `amd-rocm-24g`, `amd-rocm-16g`, `bc250-16g`, or `cpu-orchestrator`
 - `max_attempts`: integer, default 3
 - `audio`: optional soundtrack
 
@@ -63,3 +63,11 @@ Before rendering, unload loaded Ollama models (`GET /api/ps`, then `POST /api/ge
 ## Assembly
 
 Trim each chosen clip to its storyboard duration, scale to the storyboard size, concatenate, optionally mux audio, and strip metadata. Write the sidecar manifest next to the export.
+
+## Hardware selection
+
+`src/opsis/hardware.py` is the source of truth for GPU detection and named profiles. `bootstrap.sh` calls `python -m opsis.hardware`.
+
+Autodetection picks the supported GPU with the most memory. `--profile`, `--gpu`, `OPSIS_PROFILE`, and `OPSIS_GPU` override that choice. The resolved selection is stored as `profile`, `gpu_index`, `backend`, and `device_env`.
+
+`bc250-16g` unloads Ollama before every render attempt.

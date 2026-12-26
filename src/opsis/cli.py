@@ -11,10 +11,21 @@ from typing import Any
 
 from opsis.assemble import assemble_video
 from opsis.doctor import format_doctor, run_doctor
+from opsis.hardware import HardwareError, format_profiles, profiles_report
 from opsis.qa import evaluate_shot
-from opsis.qa_loop import produce
+from opsis.qa_loop import ShotSelectionError, produce
 from opsis.schema import SchemaError, load_json, validate_job, validate_storyboard
 from opsis.storyboard import build_storyboard
+
+
+def _positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("--test must be a positive integer") from exc
+    if number <= 0:
+        raise argparse.ArgumentTypeError("--test must be a positive integer")
+    return number
 
 
 def _print(payload: Any, as_json: bool) -> None:
@@ -35,7 +46,17 @@ def _repo_root() -> Path:
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
-    report = run_doctor(install_dir=args.install_dir, ollama_url=args.ollama_url)
+    try:
+        report = run_doctor(
+            install_dir=args.install_dir,
+            ollama_url=args.ollama_url,
+            profile=args.profile,
+            gpu=args.gpu,
+        )
+    except HardwareError as exc:
+        payload = {"ok": False, "error": str(exc), "next_actions": ["Run opsis profiles to list profiles and detected GPUs."]}
+        _print(payload, args.json)
+        return 2
     if args.json:
         _print(report, True)
     else:
@@ -49,7 +70,13 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
         payload = {"ok": False, "error": "bootstrap.sh not found", "next_actions": ["Run ./bootstrap.sh from the Opsis checkout."]}
         _print(payload, True if args.json else False)
         return 2
-    cmd = ["bash", str(script), "--profile", args.profile]
+    cmd = ["bash", str(script)]
+    if args.profile:
+        cmd.extend(["--profile", args.profile])
+    if args.gpu is not None:
+        cmd.extend(["--gpu", str(args.gpu)])
+    if args.list_profiles:
+        cmd.append("--list-profiles")
     if args.dry_run:
         cmd.append("--dry-run")
     if args.skip_models:
@@ -58,6 +85,20 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
         cmd.extend(["--install-dir", args.install_dir])
     proc = subprocess.run(cmd, check=False)
     return proc.returncode
+
+
+def cmd_profiles(args: argparse.Namespace) -> int:
+    try:
+        report = profiles_report(profile=args.profile, gpu=args.gpu, use_config=True)
+    except HardwareError as exc:
+        payload = {"ok": False, "error": str(exc), "next_actions": ["Pass a known --profile and a detected --gpu index."]}
+        _print(payload, args.json)
+        return 2
+    if args.json:
+        _print(report, True)
+    else:
+        print(format_profiles(report))
+    return 0
 
 
 def cmd_storyboard(args: argparse.Namespace) -> int:
@@ -137,6 +178,14 @@ def _resolve_produce_inputs(args: argparse.Namespace) -> tuple[Path, str, int, P
 def cmd_produce(args: argparse.Namespace) -> int:
     try:
         storyboard, backend, max_attempts, audio = _resolve_produce_inputs(args)
+        if args.test is not None and args.shots:
+            payload = {
+                "ok": False,
+                "error": "--test and --shots cannot be used together",
+                "next_actions": ["Pass either --test or --shots, not both."],
+            }
+            _print(payload, args.json)
+            return 2
         manifest, code = produce(
             storyboard,
             args.out_dir,
@@ -147,7 +196,19 @@ def cmd_produce(args: argparse.Namespace) -> int:
             unload_ollama=not args.no_unload_ollama,
             ollama_url=args.ollama_url,
             restore_ollama=not args.no_restore_ollama,
+            profile=args.profile,
+            gpu=args.gpu,
+            test_count=args.test,
+            shot_ids=args.shots,
         )
+    except HardwareError as exc:
+        payload = {"ok": False, "error": str(exc), "next_actions": ["Run opsis profiles and pass a detected --gpu index."]}
+        _print(payload, args.json)
+        return 2
+    except ShotSelectionError as exc:
+        payload = {"ok": False, "error": str(exc), "next_actions": ["Pass --test N or known shot ids with --shots."]}
+        _print(payload, args.json)
+        return 2
     except (SchemaError, ValueError, OSError, json.JSONDecodeError) as exc:
         payload = {"ok": False, "error": str(exc), "next_actions": ["Validate the storyboard or job JSON and rerun opsis produce."]}
         _print(payload, args.json)
@@ -212,10 +273,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.add_argument("--install-dir")
     p.add_argument("--ollama-url")
+    p.add_argument("--profile", default=None)
+    p.add_argument("--gpu", default=None)
     p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser("bootstrap", help="Run the bootstrap installer")
-    p.add_argument("--profile", default="24gb-3090", choices=["24gb-3090", "16gb", "plan-only"])
+    p.add_argument("--profile", default=None, choices=["24gb-3090", "16gb", "plan-only", "auto", "nvidia-24g", "nvidia-16g", "nvidia-12g", "amd-rocm-24g", "amd-rocm-16g", "bc250-16g", "cpu-orchestrator"])
+    p.add_argument("--gpu", default=None)
+    p.add_argument("--list-profiles", action="store_true")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--skip-models", action="store_true")
     p.add_argument("--install-dir")
@@ -227,7 +292,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--audio")
     p.add_argument("--lyrics")
     p.add_argument("--beats")
-    p.add_argument("--profile", default="24gb-3090", choices=["24gb-3090", "16gb", "plan-only"])
+    p.add_argument("--profile", default="24gb-3090", choices=["24gb-3090", "16gb", "plan-only", "auto", "nvidia-24g", "nvidia-16g", "nvidia-12g", "amd-rocm-24g", "amd-rocm-16g", "bc250-16g", "cpu-orchestrator"])
     p.add_argument("--fps", type=int, default=24)
     p.add_argument("--seed", type=int, default=1000)
     p.add_argument("--style-prompt", default="original cinematic scene, coherent lighting, natural motion")
@@ -258,8 +323,31 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ollama-url")
     p.add_argument("--no-unload-ollama", action="store_true")
     p.add_argument("--no-restore-ollama", action="store_true")
+    p.add_argument("--profile", default=None)
+    p.add_argument("--gpu", default=None)
+    p.add_argument(
+        "--test",
+        nargs="?",
+        const=3,
+        default=None,
+        type=_positive_int,
+        metavar="N",
+        help="Render only the first N shots (default 3 when --test is passed with no number)",
+    )
+    p.add_argument(
+        "--shots",
+        default=None,
+        metavar="IDS",
+        help="Comma-separated shot ids to render, for example 001,010,032",
+    )
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_produce)
+
+    p = sub.add_parser("profiles", help="List hardware profiles, detected GPUs, and the selected profile")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--profile", default=None)
+    p.add_argument("--gpu", default=None)
+    p.set_defaults(func=cmd_profiles)
 
     p = sub.add_parser("assemble", help="Trim, concatenate, mux audio, and strip metadata")
     p.add_argument("--storyboard", required=True)

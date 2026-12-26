@@ -16,6 +16,75 @@ def _run(cmd: list[str]) -> None:
         raise RuntimeError(proc.stderr.strip() or "ffmpeg failed")
 
 
+def _shots_are_contiguous(shots: list[dict[str, Any]], order: list[str]) -> bool:
+    positions = [order.index(shot["id"]) for shot in shots]
+    if positions != list(range(positions[0], positions[0] + len(positions))):
+        return False
+    for prev, nxt in zip(shots, shots[1:]):
+        if abs(float(nxt["start_s"]) - float(prev["end_s"])) > 0.05:
+            return False
+    return True
+
+
+def slice_preview_audio(
+    audio: str | Path,
+    shots: list[dict[str, Any]],
+    dest: str | Path,
+    *,
+    storyboard_ids: list[str] | None = None,
+) -> Path:
+    """Cut the soundtrack to the selected shots.
+
+    Contiguous shots use one span from the first start to the last end.
+    Non-contiguous shots are sliced per shot and concatenated in storyboard order.
+    """
+    src = Path(audio)
+    out = Path(dest)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if not shots:
+        raise ValueError("no shots selected for preview audio")
+    order = storyboard_ids or [shot["id"] for shot in shots]
+    if _shots_are_contiguous(shots, order):
+        start = float(shots[0]["start_s"])
+        end = float(shots[-1]["end_s"])
+        duration = max(0.05, end - start)
+        _run([
+            "ffmpeg", "-y", "-v", "error",
+            "-ss", f"{start:.3f}",
+            "-t", f"{duration:.3f}",
+            "-i", str(src),
+            "-vn",
+            "-c:a", "pcm_s16le",
+            str(out),
+        ])
+        return out
+
+    parts: list[Path] = []
+    for i, shot in enumerate(shots):
+        part = out.parent / f"preview-a{i:03d}.wav"
+        start = float(shot["start_s"])
+        duration = max(0.05, float(shot["duration_s"]))
+        _run([
+            "ffmpeg", "-y", "-v", "error",
+            "-ss", f"{start:.3f}",
+            "-t", f"{duration:.3f}",
+            "-i", str(src),
+            "-vn",
+            "-c:a", "pcm_s16le",
+            str(part),
+        ])
+        parts.append(part)
+    concat_list = out.parent / "preview-audio.txt"
+    concat_list.write_text("".join(f"file '{p.resolve().as_posix()}'\n" for p in parts), encoding="utf-8")
+    _run([
+        "ffmpeg", "-y", "-v", "error",
+        "-f", "concat", "-safe", "0", "-i", str(concat_list),
+        "-c", "copy",
+        str(out),
+    ])
+    return out
+
+
 def assemble_video(
     storyboard: dict[str, Any],
     clips: dict[str, Path],

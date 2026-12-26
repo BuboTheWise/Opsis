@@ -12,7 +12,18 @@ MANIFEST_SCHEMA = "opsis-manifest/1"
 
 ALLOWED_MODES = {"t2v", "i2v", "s2v"}
 ALLOWED_BACKENDS = {"mock", "wangp-cli", "wangp-mcp", "comfyui"}
-ALLOWED_PROFILES = {"24gb-3090", "16gb", "plan-only"}
+ALLOWED_PROFILES = {
+    "24gb-3090",
+    "16gb",
+    "plan-only",
+    "nvidia-24g",
+    "nvidia-16g",
+    "nvidia-12g",
+    "amd-rocm-24g",
+    "amd-rocm-16g",
+    "bc250-16g",
+    "cpu-orchestrator",
+}
 
 
 class SchemaError(ValueError):

@@ -23,6 +23,22 @@ PROFILE_SIZE = {
     "24gb-3090": (832, 480),
     "16gb": (832, 480),
     "plan-only": (832, 480),
+    "nvidia-24g": (832, 480),
+    "nvidia-16g": (832, 480),
+    "nvidia-12g": (832, 480),
+    "amd-rocm-24g": (832, 480),
+    "amd-rocm-16g": (832, 480),
+    "bc250-16g": (832, 480),
+    "cpu-orchestrator": (832, 480),
+}
+
+SMALL_PROFILES = {
+    "16gb",
+    "nvidia-16g",
+    "nvidia-12g",
+    "amd-rocm-16g",
+    "bc250-16g",
+    "cpu-orchestrator",
 }
 
 _TIME_RE = re.compile(r"^\[(\d{1,2}):(\d{2})(?:\.(\d+))?\]\s*(.*)$")
@@ -300,7 +316,7 @@ def build_storyboard(
             "motion_prompt": f"{style_prompt}. Gentle continuous camera motion, stable subject.{snippet}",
             "mode": "s2v" if lip else "i2v",
             "lip_sync": lip,
-            "model": "wan2.2-s2v-14b" if lip else ("wan2.2-ti2v-5b" if profile == "16gb" else "wan2.2-i2v-a14b"),
+            "model": "wan2.2-s2v-14b" if lip and profile not in SMALL_PROFILES else ("wan2.2-ti2v-5b" if profile in SMALL_PROFILES or lip else "wan2.2-i2v-a14b"),
             "lyric": lyric,
             "guidance_scale": 5.0,
         })
