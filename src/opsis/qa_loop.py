@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from opsis.assemble import assemble_video, slice_preview_audio
-from opsis.backends import VideoBackend, WanGPCliBackend, get_backend
+from opsis.backends import VideoBackend, WanGPCliBackend, get_backend, normalize_quality, wangp_qa_expectations
 from opsis.hardware import HardwareError, apply_device_env, resolve_selection
 from opsis.vram import unload_ollama_models
 from opsis.provenance import build_manifest, safe_relpath, sha256_file, write_manifest
@@ -133,9 +133,11 @@ def produce(
     persona: str | None = None,
     look: str | None = None,
     burn_lyrics: bool = False,
+    quality: str | None = None,
 ) -> tuple[dict[str, Any], int]:
     from opsis.storyboard import prepare_board
 
+    quality = normalize_quality(quality)
     board_path = Path(storyboard_path)
     board = validate_storyboard(load_json(board_path))
     board, persona_report = prepare_board(
@@ -162,6 +164,8 @@ def produce(
     attachment_log: dict[str, dict[str, Any]] = {}
     if isinstance(engine, WanGPCliBackend) and engine.env is None:
         engine.env = apply_device_env(selection)
+    if isinstance(engine, WanGPCliBackend):
+        engine.quality = quality
     strict_handoff = bool(selection.get("strict_ollama_handoff"))
 
     attempts: list[dict[str, Any]] = []
@@ -192,13 +196,17 @@ def produce(
                         "hints": ["The renderer did not write a clip. Render this shot again."],
                     }
                 else:
-                    qa = evaluate_shot(
-                        clip,
-                        expected_duration_s=float(shot["duration_s"]),
-                        expected_width=int(board["width"]),
-                        expected_height=int(board["height"]),
-                        expected_fps=float(board["fps"]),
-                    )
+                    expectations: dict[str, Any] = {
+                        "expected_duration_s": float(shot["duration_s"]),
+                        "expected_width": int(board["width"]),
+                        "expected_height": int(board["height"]),
+                        "expected_fps": float(board["fps"]),
+                    }
+                    if isinstance(engine, WanGPCliBackend):
+                        # WanGP renders Wan 2.2 at 16 fps (and draft/fast at 832x480);
+                        # assembly converts to the storyboard size and fps later.
+                        expectations = wangp_qa_expectations(shot, board, quality)
+                    qa = evaluate_shot(clip, **expectations)
                 record = {
                     "shot_id": shot["id"],
                     "attempt": attempt,
@@ -294,6 +302,7 @@ def produce(
             "personas": persona_report,
             "attachments": attachment_log,
             "burn_lyrics": bool(burn_lyrics),
+            "quality": quality,
             "lyrics": lyrics_report or {"requested": bool(burn_lyrics), "burned": False},
             "hardware_selection": {
                 "profile": selection.get("profile"),

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import sys
 import time
 import subprocess
@@ -105,12 +106,67 @@ class MockVideoBackend(VideoBackend):
         return RenderResult(True, out_path, self.name, mode)
 
 
-def wangp_settings_for_shot(shot: dict[str, Any], board: dict[str, Any]) -> dict[str, Any]:
-    fps = int(board.get("fps") or 24)
-    duration = float(shot.get("duration_s") or 5.0)
-    frames = max(1, int(round(duration * fps)))
+QUALITY_PRESETS: dict[str, dict[str, Any]] = {
+    # resolution None means the storyboard resolution.
+    "draft": {"resolution": "832x480", "num_inference_steps": 12, "max_frames": 81},
+    "fast": {"resolution": "832x480", "num_inference_steps": 20, "max_frames": 129},
+    "final": {"resolution": None, "num_inference_steps": 25, "max_frames": 129},
+}
+QUALITY_CHOICES = tuple(QUALITY_PRESETS)
+DEFAULT_QUALITY = "final"
+WAN22_FPS = 16
+WAN22_WINDOW_FRAMES = 129
+
+
+def normalize_quality(quality: str | None) -> str:
+    value = (quality or DEFAULT_QUALITY).strip().lower()
+    if value not in QUALITY_PRESETS:
+        raise ValueError(f"unknown quality: {quality!r}; choose one of {', '.join(QUALITY_CHOICES)}")
+    return value
+
+
+def _align_4n1(frames: int) -> int:
+    frames = max(1, int(frames))
     if frames % 4 != 1:
         frames = frames + (1 - frames % 4) % 4
+    return frames
+
+
+def is_wan22_model(model: Any) -> bool:
+    return str(model or "wan2.2-i2v-a14b").startswith("wan2.2")
+
+
+def wangp_frame_plan(shot: dict[str, Any], board: dict[str, Any], quality: str | None = None) -> tuple[int, int]:
+    """Return (generation fps, frame count) for a shot.
+
+    Wan 2.2 is trained at 16 fps with a 129-frame window, so frames are counted
+    at 16 fps and clamped to [17, 129] (and to the quality cap) so a 5-8 s shot
+    stays inside one sliding window.
+    """
+    preset = QUALITY_PRESETS[normalize_quality(quality)]
+    duration = float(shot.get("duration_s") or 5.0)
+    if is_wan22_model(shot.get("model")):
+        frames = _align_4n1(int(round(duration * WAN22_FPS)))
+        cap = min(WAN22_WINDOW_FRAMES, int(preset["max_frames"]))
+        frames = min(max(frames, 17), cap)
+        return WAN22_FPS, frames
+    fps = int(board.get("fps") or 24)
+    return fps, _align_4n1(max(1, int(round(duration * fps))))
+
+
+def wangp_resolution_for(board: dict[str, Any], quality: str | None = None) -> tuple[int, int]:
+    preset = QUALITY_PRESETS[normalize_quality(quality)]
+    if preset["resolution"]:
+        w, h = str(preset["resolution"]).split("x")
+        return int(w), int(h)
+    return int(board.get("width") or 832), int(board.get("height") or 480)
+
+
+def wangp_settings_for_shot(shot: dict[str, Any], board: dict[str, Any], quality: str | None = None) -> dict[str, Any]:
+    quality = normalize_quality(quality if quality is not None else board.get("quality"))
+    preset = QUALITY_PRESETS[quality]
+    fps, frames = wangp_frame_plan(shot, board, quality)
+    width, height = wangp_resolution_for(board, quality)
     model = shot.get("model") or "wan2.2-i2v-a14b"
     model_type = {
         "wan2.2-ti2v-5b": "ti2v_2_2",
@@ -122,10 +178,12 @@ def wangp_settings_for_shot(shot: dict[str, Any], board: dict[str, Any]) -> dict
     settings: dict[str, Any] = {
         "model_type": model_type,
         "prompt": prompt,
-        "resolution": f"{int(board.get('width') or 832)}x{int(board.get('height') or 480)}",
+        "resolution": f"{width}x{height}",
         "video_length": frames,
         "seed": int(shot.get("seed") or 0),
         "guidance_scale": float(shot.get("guidance_scale") or 5.0),
+        "num_inference_steps": int(preset["num_inference_steps"]),
+        "fps": fps,
         "force_fps": str(fps),
         "batch_size": 1,
     }
@@ -142,6 +200,24 @@ def wangp_settings_for_shot(shot: dict[str, Any], board: dict[str, Any]) -> dict
         settings["audio_guide"] = str(audio_guide)
         settings["audio_prompt_type"] = "A"
     return settings
+
+
+def wangp_qa_expectations(shot: dict[str, Any], board: dict[str, Any], quality: str | None = None) -> dict[str, Any]:
+    """What a WanGP clip should look like before assembly normalizes it.
+
+    Draft/fast render at 832x480, Wan 2.2 renders at 16 fps, and draft caps a
+    shot at about 5 s, so QA must compare against the requested render, not the
+    storyboard's final size and fps. Assembly scales and converts to the
+    storyboard resolution and fps afterwards.
+    """
+    fps, frames = wangp_frame_plan(shot, board, quality)
+    width, height = wangp_resolution_for(board, quality)
+    return {
+        "expected_width": width,
+        "expected_height": height,
+        "expected_fps": float(fps),
+        "expected_duration_s": frames / float(fps),
+    }
 
 
 def _resolve_media(value: Any, bases: list[Path]) -> Path | None:
@@ -320,6 +396,113 @@ def wangp_python() -> str:
     return os.environ.get("OPSIS_WANGP_PYTHON") or sys.executable or "python3"
 
 
+def shot_timeout_s() -> float:
+    """Per-attempt WanGP timeout from OPSIS_SHOT_TIMEOUT_S (default 3600 s)."""
+    raw = os.environ.get("OPSIS_SHOT_TIMEOUT_S", "").strip()
+    try:
+        value = float(raw) if raw else 3600.0
+    except ValueError:
+        return 3600.0
+    return value if value > 0 else 3600.0
+
+
+def mmgp_profile_for(env: dict[str, str] | None) -> str | None:
+    """WanGP MMGP --profile value.
+
+    Reads OPSIS_WANGP_MMGP from the backend env, then os.environ. When unset,
+    defaults to 3 (HighRAM_LowVRAM) for the 24 GB profiles. Non-numeric values
+    such as the BC-250 hint "low-vram" are not passed, because wgp.py parses
+    --profile with float().
+    """
+    sources = [env or {}, os.environ]
+    raw = ""
+    for src in sources:
+        raw = str(src.get("OPSIS_WANGP_MMGP") or "").strip()
+        if raw:
+            break
+    if not raw:
+        hw = ""
+        for src in sources:
+            hw = str(src.get("OPSIS_HARDWARE_PROFILE") or "").strip()
+            if hw:
+                break
+        if hw in {"", "nvidia-24g", "amd-rocm-24g", "24gb-3090"}:
+            raw = "3"
+    if not raw:
+        return None
+    try:
+        float(raw)
+    except ValueError:
+        return None
+    return raw
+
+
+def terminate_process_group(proc: "subprocess.Popen[Any]", grace_s: float = 5.0) -> None:
+    """Stop a child and every process it started (SIGTERM, then SIGKILL)."""
+    if proc.poll() is not None:
+        # Still try the group: children can outlive the leader.
+        pass
+    posix = os.name == "posix"
+
+    def _signal(sig: int) -> None:
+        try:
+            if posix:
+                os.killpg(proc.pid, sig)
+            elif sig == signal.SIGTERM:
+                proc.terminate()
+            else:
+                proc.kill()
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+    _signal(signal.SIGTERM)
+    try:
+        proc.wait(timeout=grace_s)
+    except subprocess.TimeoutExpired:
+        pass
+    # Always SIGKILL the group so workers that ignored SIGTERM cannot linger.
+    _signal(getattr(signal, "SIGKILL", signal.SIGTERM))
+    try:
+        proc.wait(timeout=grace_s)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def run_in_process_group(
+    cmd: list[str],
+    *,
+    cwd: str,
+    env: dict[str, str],
+    timeout: float,
+    stream: bool,
+) -> subprocess.CompletedProcess:
+    """Run cmd in its own session; kill the whole group on timeout or Ctrl-C."""
+    kwargs: dict[str, Any] = {"cwd": cwd, "env": env, "text": True}
+    if os.name == "posix":
+        kwargs["start_new_session"] = True
+    if stream:
+        kwargs["stdout"] = sys.stderr
+        kwargs["stderr"] = sys.stderr
+    else:
+        kwargs["stdout"] = subprocess.PIPE
+        kwargs["stderr"] = subprocess.PIPE
+    proc = subprocess.Popen(cmd, **kwargs)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        terminate_process_group(proc)
+        try:
+            proc.communicate(timeout=5)
+        except (subprocess.TimeoutExpired, ValueError):
+            pass
+        raise
+    except BaseException:
+        # KeyboardInterrupt, SystemExit, or anything else: never leave GPU workers behind.
+        terminate_process_group(proc)
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout or "", stderr or "")
+
+
 class WanGPCliBackend(VideoBackend):
     """Export a WanGP settings JSON and run wgp.py --process headless."""
 
@@ -342,12 +525,13 @@ class WanGPCliBackend(VideoBackend):
         self.env = env
         self.work_dir = Path(work_dir) if work_dir else None
         self.audio_fallback = audio_fallback
+        self.quality = DEFAULT_QUALITY
 
     def export_queue(self, shot: dict[str, Any], board: dict[str, Any], queue_path: Path) -> Path:
         work = self.work_dir or queue_path.parent
         queue_path.parent.mkdir(parents=True, exist_ok=True)
         attach_shot_media(shot, board, Path(work), audio_fallback=self.audio_fallback)
-        settings = wangp_settings_for_shot(shot, board)
+        settings = wangp_settings_for_shot(shot, board, quality=self.quality)
         notes_path = queue_path.with_name(queue_path.name.split(".")[0] + ".opsis-attachments.json")
         from opsis.provenance import redact_text
 
@@ -368,11 +552,14 @@ class WanGPCliBackend(VideoBackend):
         self.export_queue(shot, board, queue)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         # cwd is the WanGP directory, so every path handed to wgp.py must be absolute.
-        cmd = [
-            self.python_exe, str(wgp.resolve()),
+        cmd = [self.python_exe, str(wgp.resolve())]
+        mmgp_profile = mmgp_profile_for(self.env)
+        if mmgp_profile is not None:
+            cmd.extend(["--profile", mmgp_profile])
+        cmd.extend([
             "--process", str(queue.resolve()),
             "--output-dir", str(out_path.parent.resolve()),
-        ]
+        ])
         shot_id = shot.get("id", "shot")
         model = shot.get("model", "wan2.2")
         stream = os.environ.get("OPSIS_QUIET", "").strip() not in {"1", "true", "yes"}
@@ -385,20 +572,16 @@ class WanGPCliBackend(VideoBackend):
             if os.environ.get("OPSIS_ALLOW_COMPILE", "").strip() not in {"1", "true", "yes"}:
                 env.setdefault("TORCHINDUCTOR_CUDAGRAPHS", "0")
                 env.setdefault("TORCH_COMPILE_DISABLE", "1")
-            run_kwargs: dict[str, Any] = {
-                "cwd": str(self.wangp_dir.resolve()),
-                "check": False,
-                "text": True,
-                "timeout": 3600,
-                "env": env,
-            }
-            if stream:
-                run_kwargs["stdout"] = sys.stderr
-                run_kwargs["stderr"] = sys.stderr
-            else:
-                run_kwargs["capture_output"] = True
-            proc = subprocess.run(cmd, **run_kwargs)
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            proc = run_in_process_group(
+                cmd,
+                cwd=str(self.wangp_dir.resolve()),
+                env=env,
+                timeout=shot_timeout_s(),
+                stream=stream,
+            )
+        except subprocess.TimeoutExpired:
+            return RenderResult(False, out_path, self.name, f"WanGP timed out after {shot_timeout_s():g}s and its process group was killed")
+        except OSError as exc:
             return RenderResult(False, out_path, self.name, str(exc))
         if proc.returncode != 0:
             detail = ((proc.stderr or proc.stdout or "")[-400:]) or f"WanGP exited with code {proc.returncode}"

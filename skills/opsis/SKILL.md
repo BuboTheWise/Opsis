@@ -45,6 +45,14 @@ Before a full-song render, check a few shots:
 - `opsis produce shots.json --out-dir runs/preview --backend wangp-cli --test 1 --json` renders the first shot.
 - `opsis produce shots.json --out-dir runs/preview --backend wangp-cli --shots 001,010,032 --json` renders those shot IDs.
 
+Render quality (`--quality`, default `final`):
+
+- `--quality draft`: 832x480, 12 steps, 16 fps, max 81 frames (~5 s). Use for smoke tests, e.g. `opsis produce shots.json --backend wangp-cli --quality draft --test 1`.
+- `--quality fast`: 832x480, 20 steps, 16 fps, max 129 frames.
+- `--quality final`: storyboard resolution, 25 steps, 16 fps, max 129 frames.
+
+Wan 2.2 frames are counted at 16 fps so a 5–8 s shot fits one 129-frame window; `opsis assemble` converts to the storyboard fps. `manifest.json` records `"quality"`. WanGP gets `--profile` from `OPSIS_WANGP_MMGP` (3 on 24 GB profiles), and timeouts (`OPSIS_SHOT_TIMEOUT_S`, default 3600) or Ctrl-C kill the whole WanGP process group.
+
 `--test` and `--shots` are mutually exclusive. An unknown shot ID is an error. If audio is assembled, it is trimmed to the selected shots: one span for contiguous shots, and concatenated per-shot slices when `--shots` skips shots. The preview MP4 should be playable and in sync.
 
 ## Personas, looks, and acting beats

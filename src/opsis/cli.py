@@ -205,6 +205,7 @@ def cmd_produce(args: argparse.Namespace) -> int:
             persona=args.persona,
             look=args.look,
             burn_lyrics=args.burn_lyrics,
+            quality=args.quality,
         )
     except HardwareError as exc:
         payload = {"ok": False, "error": str(exc), "next_actions": ["Run opsis profiles and pass a detected --gpu index."]}
@@ -398,6 +399,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--persona", default=None, help="Persona id or path; overrides the storyboard persona")
     p.add_argument("--look", default=None, help="Look name used as the default wardrobe; per-shot look/wardrobe still wins")
     p.add_argument("--burn-lyrics", action="store_true", help="Burn lyric subtitles into the assembled video")
+    p.add_argument(
+        "--quality",
+        choices=["draft", "fast", "final"],
+        default="final",
+        help=(
+            "WanGP render preset. draft: 832x480, 12 steps, 16 fps, max ~5 s (quick smoke test). "
+            "fast: 832x480, 20 steps, 16 fps. final (default): storyboard resolution, 25 steps, 16 fps."
+        ),
+    )
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_produce)
 

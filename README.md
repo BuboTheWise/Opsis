@@ -102,6 +102,26 @@ opsis produce shots.json --out-dir runs/preview --backend wangp-cli --test 1 --j
 opsis produce shots.json --out-dir runs/preview --backend wangp-cli --shots 001,010,032 --json
 ```
 
+### Render quality: `--quality draft|fast|final`
+
+Wan 2.2 is trained at 16 fps with a 129-frame window. Opsis counts Wan 2.2 frames at 16 fps (aligned to `4n+1`, clamped to 17–129), so a 5–8 s shot renders in one window instead of two sliding windows. `opsis assemble` then scales and converts the clips to the storyboard resolution and fps (for example 24 fps).
+
+| `--quality` | Resolution | Steps | fps | Max length | Rough time per shot on an RTX 3090 |
+| --- | --- | --- | --- | --- | --- |
+| `draft` | 832x480 | 12 | 16 | 81 frames (~5 s) | ~45–90 s |
+| `fast` | 832x480 | 20 | 16 | 129 frames (~8 s) | ~2–3 min |
+| `final` (default) | storyboard size, e.g. 1280x704 | 25 | 16 | 129 frames (~8 s) | ~6–10 min |
+
+For a quick one-shot smoke test:
+
+```bash
+opsis produce video/v18a2/shots.json --backend wangp-cli --audio master.mp3 --quality draft --test 1
+```
+
+The chosen preset is recorded as `"quality"` in `manifest.json`. Shot QA compares each WanGP clip with the preset it was rendered at (draft clips are about 5 s at 832x480 and 16 fps), not with the assembled output.
+
+Opsis passes the hardware profile's WanGP memory profile to `wgp.py` as `--profile` (from `OPSIS_WANGP_MMGP`; `3` = HighRAM_LowVRAM on `nvidia-24g` and `amd-rocm-24g`). Each WanGP run starts in its own process group, and a timeout (`OPSIS_SHOT_TIMEOUT_S`, default 3600) or Ctrl-C kills that whole group, so no GPU worker is left running for the next attempt.
+
 - `--test` with no number renders only the first 3 shots.
 - `--test N` renders only the first `N` shots. `N` must be greater than 0.
 - `--shots` takes comma-separated shot IDs. `001` matches `shot-001`. An unknown ID exits 2.
@@ -182,7 +202,7 @@ opsis assemble --storyboard shots.json --clips-dir runs/final/shots --audio mast
 | `opsis bootstrap` | Calls `bootstrap.sh` |
 | `opsis storyboard` | Builds `opsis-storyboard/1` `shots.json` from a Melos manifest and/or audio |
 | `opsis qa` | Checks one clip for black frames, frozen motion, flicker, duration, size, and fps |
-| `opsis produce` | Closed-loop render, QA, retry, and assemble. Accepts `--profile`, `--gpu`, `--test [N]`, `--shots`, `--persona`, `--look`, and `--burn-lyrics` |
+| `opsis produce` | Closed-loop render, QA, retry, and assemble. Accepts `--profile`, `--gpu`, `--test [N]`, `--shots`, `--persona`, `--look`, `--burn-lyrics`, and `--quality draft\|fast\|final` |
 | `opsis persona` | `pull`, `import`, `list`, and `show` offline persona bundles |
 | `opsis assemble` | Trims to the shot windows, concatenates, muxes audio, strips metadata. `--burn-lyrics` burns lyric subtitles |
 

@@ -171,27 +171,35 @@ def test_wangp_cli_uses_absolute_paths_and_wangp_cwd(tmp_path: Path, monkeypatch
     (wangp / "wgp.py").write_text("# stub\n", encoding="utf-8")
     seen: dict = {}
 
-    def fake_run(cmd, **kwargs):
-        seen["cmd"] = cmd
-        seen["cwd"] = kwargs.get("cwd")
-        out = Path(cmd[cmd.index("--output-dir") + 1])
-        (out / "clip.mp4").write_bytes(b"\x00")
+    class FakePopen:
+        def __init__(self, cmd, **kwargs):
+            seen["cmd"] = cmd
+            seen["cwd"] = kwargs.get("cwd")
+            seen["start_new_session"] = kwargs.get("start_new_session")
+            out = Path(cmd[cmd.index("--output-dir") + 1])
+            (out / "clip.mp4").write_bytes(b"\x00")
+            self.returncode = 0
+            self.pid = os.getpid()
 
-        class P:
-            returncode = 0
-            stdout = ""
-            stderr = ""
-        return P()
+        def communicate(self, timeout=None):
+            return "", ""
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+        def wait(self, timeout=None):
+            return 0
+
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
     backend = WanGPCliBackend(wangp_dir=wangp)
     out = Path("renders") / "shot.mp4"
     result = backend.render_shot({"id": "001", "prompt": "test"}, out, 1, {"shots": []})
     assert result.ok, result.detail
     assert seen["cmd"][0] == sys.executable
     assert Path(seen["cmd"][1]).is_absolute()
-    assert Path(seen["cmd"][3]).is_absolute()
-    assert Path(seen["cmd"][5]).is_absolute()
+    assert Path(seen["cmd"][seen["cmd"].index("--process") + 1]).is_absolute()
+    assert Path(seen["cmd"][seen["cmd"].index("--output-dir") + 1]).is_absolute()
+    assert seen["start_new_session"] is True
     assert Path(seen["cwd"]) == wangp.resolve()
     assert (other / "renders" / "shot.mp4").exists()
 
