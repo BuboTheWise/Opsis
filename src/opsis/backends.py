@@ -379,6 +379,9 @@ class WanGPCliBackend(VideoBackend):
         try:
             env = dict(self.env) if self.env is not None else dict(os.environ)
             env.setdefault("PYTHONUNBUFFERED", "1")
+            if os.environ.get("OPSIS_ALLOW_COMPILE", "").strip() not in {"1", "true", "yes"}:
+                env.setdefault("TORCHINDUCTOR_CUDAGRAPHS", "0")
+                env.setdefault("TORCH_COMPILE_DISABLE", "1")
             run_kwargs: dict[str, Any] = {
                 "cwd": str(self.wangp_dir.resolve()),
                 "check": False,
