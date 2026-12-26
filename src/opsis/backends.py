@@ -147,6 +147,15 @@ def wangp_frame_plan(shot: dict[str, Any], board: dict[str, Any], quality: str |
     """
     preset = QUALITY_PRESETS[normalize_quality(quality)]
     duration = float(shot.get("duration_s") or 5.0)
+    if str(shot.get("model") or "") == "wan2.2-s2v-14b":
+        # InfiniteTalk, WanGP's single-speaker lip-sync model, runs natively at 25 fps.
+        # Preserve the duration limits of the other quality presets.
+        fps = 25
+        cap_s = min(WAN22_WINDOW_FRAMES, int(preset["max_frames"])) / float(WAN22_FPS)
+        cap = int(cap_s * fps)
+        cap -= (cap - 1) % 4
+        frames = _align_4n1(int(round(duration * fps)))
+        return fps, min(max(frames, 17), cap)
     if is_wan22_model(shot.get("model")):
         frames = _align_4n1(int(round(duration * WAN22_FPS)))
         cap = min(WAN22_WINDOW_FRAMES, int(preset["max_frames"]))
@@ -168,13 +177,25 @@ WANGP_MODEL_TYPES = {
     "wan2.2-ti2v-5b": "ti2v_2_2",
     "wan2.2-t2v-a14b": "t2v_2_2",
     "wan2.2-i2v-a14b": "i2v_2_2",
-    "wan2.2-s2v-14b": "s2v_2_2",
+    # The pinned WanGP has no Wan 2.2 S2V model. Keep the storyboard id and
+    # render lip-sync with InfiniteTalk single speaker instead.
+    "wan2.2-s2v-14b": "infinitetalk",
 }
+
+UNKNOWN_MODEL_RE = re.compile(r"Unknown model type(?::\s*|\s+)([^\r\n]+)", re.IGNORECASE)
+
+
+def unknown_wangp_model(detail: str | None) -> str | None:
+    match = UNKNOWN_MODEL_RE.search(detail or "")
+    if not match:
+        return None
+    name = re.split(r" for task #", match.group(1), maxsplit=1)[0].strip()
+    return name.strip().strip(chr(39)).strip(chr(34)) or "unknown"
 
 # Image-to-video-only WanGP models and the text-to-video model to use instead
 # when no start image could be resolved. ti2v_2_2 (Wan 2.2 TI2V-5B) is hybrid
 # and already runs text-to-video when image_start is absent, so it is not listed.
-# s2v_2_2 needs its start image and audio guide for lip-sync, so it is not
+# infinitetalk needs its portrait and audio guide for lip-sync, so it is not
 # silently turned into plain text-to-video either.
 I2V_ONLY_T2V_FALLBACK = {
     "i2v_2_2": "t2v_2_2",
@@ -251,6 +272,24 @@ def wangp_settings_for_shot(shot: dict[str, Any], board: dict[str, Any], quality
     if audio_guide:
         settings["audio_guide"] = str(audio_guide)
         settings["audio_prompt_type"] = "A"
+    if settings["model_type"] == "infinitetalk":
+        # InfiniteTalk takes the portrait as a reference image, not image_start.
+        settings.pop("image_start", None)
+        settings.update({
+            "image_prompt_type": "",
+            "video_prompt_type": "KI",
+            "audio_prompt_type": "A",
+            "sliding_window_size": 81,
+            "sliding_window_overlap": 9,
+            "sliding_window_discard_last_frames": 0,
+            "guidance_phases": 1,
+            "flow_shift": 7,
+            "sample_solver": "euler",
+            "audio_guidance_scale": 4,
+            "remove_background_images_ref": 0,
+        })
+        if image_start:
+            settings["image_refs"] = [str(image_start)]
     return settings
 
 
@@ -716,6 +755,8 @@ class WanGPCliBackend(VideoBackend):
         ])
         shot_id = shot.get("id", "shot")
         model = shot.get("model", "wan2.2")
+        if model == "wan2.2-s2v-14b":
+            model = "wan2.2-s2v-14b -> WanGP infinitetalk"
         stream = os.environ.get("OPSIS_QUIET", "").strip() not in {"1", "true", "yes"}
         if stream:
             print(f"[opsis] rendering {shot_id} (attempt {attempt}, model {model}) ...", file=sys.stderr, flush=True)
@@ -748,6 +789,10 @@ class WanGPCliBackend(VideoBackend):
         if failure is not None:
             failure.metrics = metrics
             return failure
+        unknown = unknown_wangp_model(log_text)
+        if unknown is not None:
+            # Do not collect an older clip when WanGP skipped this task.
+            return RenderResult(False, out_path, self.name, f"[ERROR] Unknown model type: {unknown}", metrics=metrics)
         result = self._collect_result(proc, out_path, t0)
         result.metrics = metrics
         return result
@@ -782,6 +827,7 @@ class WanGPCliBackend(VideoBackend):
         model = {
             "ti2v_2_2": "wan2.2-ti2v-5b", "t2v_2_2": "wan2.2-t2v-a14b",
             "i2v_2_2": "wan2.2-i2v-a14b", "s2v_2_2": "wan2.2-s2v-14b",
+            "infinitetalk": "wan2.2-s2v-14b",
         }.get(str(model_type), str(model_type) if model_type else None)
         return {
             "model": model,

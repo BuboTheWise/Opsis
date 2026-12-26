@@ -130,8 +130,11 @@ def test_persona_lipsync_shot_keeps_portrait_and_s2v(monkeypatch, tmp_path: Path
     board = _board([_shot("shot-032", persona="claudia", mode="s2v", lip_sync=True, model="wan2.2-s2v-14b")])
     prepared, _ = prepare_board(board, storyboard_dir=project)
     settings, notes, _ = _export(tmp_path, prepared, prepared["shots"][0])
-    assert Path(settings["image_start"]) == (persona_dir / "face.png").resolve()
-    assert settings["model_type"] == "s2v_2_2"
+    assert [Path(p) for p in settings["image_refs"]] == [(persona_dir / "face.png").resolve()]
+    assert settings["model_type"] == "infinitetalk"
+    assert settings["image_prompt_type"] == ""
+    assert settings["video_prompt_type"] == "KI"
+    assert "image_start" not in settings
     assert "model_fallback" not in notes
 
 

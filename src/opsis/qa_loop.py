@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import copy
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any
 
 from opsis.assemble import assemble_video, slice_preview_audio
-from opsis.backends import VideoBackend, WanGPCliBackend, get_backend, normalize_quality, wangp_qa_expectations
+from opsis.backends import VideoBackend, WanGPCliBackend, get_backend, normalize_quality, unknown_wangp_model, wangp_qa_expectations
 from opsis.hardware import HardwareError, apply_device_env, resolve_selection
 from opsis.vram import unload_ollama_models
 from opsis.provenance import build_manifest, safe_relpath, sha256_file, write_manifest
@@ -213,6 +214,7 @@ def produce(
             shot = copy.deepcopy(original)
             passed_path: Path | None = None
             best_path: Path | None = None
+            unknown_model: str | None = None
             for attempt in range(1, max_attempts + 1):
                 if strict_handoff and unload_ollama:
                     unload_ollama_models(base_url=ollama_url)
@@ -234,7 +236,18 @@ def produce(
                 rendered = engine.render_shot(shot, clip, attempt, board)
                 if shot.get("_attachment_notes"):
                     attachment_log[shot["id"]] = dict(shot["_attachment_notes"])
-                if not rendered.ok or not clip.exists():
+                if not rendered.ok:
+                    unknown_model = unknown_wangp_model(rendered.detail)
+                if unknown_model is not None:
+                    qa = {
+                        "ok": False,
+                        "failure_codes": ["UNKNOWN_MODEL_TYPE"],
+                        "hints": [
+                            f"WanGP does not recognize model type {unknown_model}. "
+                            "Fix the model mapping or install the WanGP version pinned by Opsis; retrying will not help."
+                        ],
+                    }
+                elif not rendered.ok or not clip.exists():
                     qa = {
                         "ok": False,
                         "failure_codes": ["INVALID_VIDEO"],
@@ -292,6 +305,13 @@ def produce(
                 if qa.get("ok"):
                     passed_path = clip
                     break
+                if unknown_model is not None:
+                    print(
+                        f"[opsis] {original['id']}: WanGP unknown model type {unknown_model}; not retrying",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    break
                 shot = _adjust_failed_shot(shot, attempt, list(qa.get("failure_codes") or []))
 
             if passed_path is not None:
@@ -300,10 +320,16 @@ def produce(
                 failed_shots.append(original["id"])
                 if allow_best_effort and best_path is not None:
                     chosen[original["id"]] = best_path
-                next_actions.append(
-                    f"Shot {original['id']} failed QA after {max_attempts} attempts. "
-                    "Revise its keyframe or motion prompt, then rerun opsis produce."
-                )
+                if unknown_model is not None:
+                    next_actions.append(
+                        f"Shot {original['id']} stopped after {attempt} attempt(s): WanGP unknown model type {unknown_model}. "
+                        "Fix the WanGP model mapping or install the WanGP version pinned by Opsis, then rerun opsis produce."
+                    )
+                else:
+                    next_actions.append(
+                        f"Shot {original['id']} failed QA after {max_attempts} attempts. "
+                        "Revise its keyframe or motion prompt, then rerun opsis produce."
+                    )
 
     shipped = False
     status = "passed"

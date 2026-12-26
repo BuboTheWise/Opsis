@@ -793,6 +793,7 @@ def reconstruct_local(renders: Path, log_text: str | None = None) -> dict[str, A
         model = {
             "ti2v_2_2": "wan2.2-ti2v-5b", "t2v_2_2": "wan2.2-t2v-a14b",
             "i2v_2_2": "wan2.2-i2v-a14b", "s2v_2_2": "wan2.2-s2v-14b",
+            "infinitetalk": "wan2.2-s2v-14b",
         }.get(str(model_type), str(model_type) if model_type else None)
         fps = settings.get("fps")
         try:
