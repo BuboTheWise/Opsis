@@ -164,18 +164,47 @@ def wangp_resolution_for(board: dict[str, Any], quality: str | None = None) -> t
     return int(board.get("width") or 832), int(board.get("height") or 480)
 
 
+WANGP_MODEL_TYPES = {
+    "wan2.2-ti2v-5b": "ti2v_2_2",
+    "wan2.2-t2v-a14b": "t2v_2_2",
+    "wan2.2-i2v-a14b": "i2v_2_2",
+    "wan2.2-s2v-14b": "s2v_2_2",
+}
+
+# Image-to-video-only WanGP models and the text-to-video model to use instead
+# when no start image could be resolved. ti2v_2_2 (Wan 2.2 TI2V-5B) is hybrid
+# and already runs text-to-video when image_start is absent, so it is not listed.
+# s2v_2_2 needs its start image and audio guide for lip-sync, so it is not
+# silently turned into plain text-to-video either.
+I2V_ONLY_T2V_FALLBACK = {
+    "i2v_2_2": "t2v_2_2",
+}
+
+
+def wangp_model_type_for(shot: dict[str, Any]) -> str:
+    model = shot.get("model") or "wan2.2-i2v-a14b"
+    return WANGP_MODEL_TYPES.get(str(model), "i2v_2_2")
+
+
+def i2v_t2v_fallback(model_type: str, image_start: Any) -> str | None:
+    """Return the T2V model to use when an I2V-only model has no start image."""
+    if image_start:
+        return None
+    key = str(model_type)
+    if key in I2V_ONLY_T2V_FALLBACK:
+        return I2V_ONLY_T2V_FALLBACK[key]
+    # Other I2V-only keys (but not hybrid ti2v) fall back to the Wan 2.2 T2V model.
+    if key.startswith("i2v"):
+        return "t2v_2_2"
+    return None
+
+
 def wangp_settings_for_shot(shot: dict[str, Any], board: dict[str, Any], quality: str | None = None) -> dict[str, Any]:
     quality = normalize_quality(quality if quality is not None else board.get("quality"))
     preset = QUALITY_PRESETS[quality]
     fps, frames = wangp_frame_plan(shot, board, quality)
     width, height = wangp_resolution_for(board, quality)
-    model = shot.get("model") or "wan2.2-i2v-a14b"
-    model_type = {
-        "wan2.2-ti2v-5b": "ti2v_2_2",
-        "wan2.2-t2v-a14b": "t2v_2_2",
-        "wan2.2-i2v-a14b": "i2v_2_2",
-        "wan2.2-s2v-14b": "s2v_2_2",
-    }.get(str(model), "i2v_2_2")
+    model_type = wangp_model_type_for(shot)
     prompt = shot.get("composed_prompt") or shot.get("motion_prompt") or shot.get("keyframe_prompt") or ""
     settings: dict[str, Any] = {
         "model_type": model_type,
@@ -194,7 +223,28 @@ def wangp_settings_for_shot(shot: dict[str, Any], board: dict[str, Any], quality
         settings["negative_prompt"] = negative.strip()
     attachments = shot.get("_attachments") or {}
     image_start = attachments.get("image_start")
-    if image_start:
+    fallback = i2v_t2v_fallback(model_type, image_start)
+    notes = shot.get("_attachment_notes")
+    if isinstance(notes, dict):
+        notes.pop("model_fallback", None)
+    if fallback:
+        settings["model_type"] = fallback
+        settings.pop("image_start", None)
+        settings.pop("image_prompt_type", None)
+        if isinstance(notes, dict):
+            warning = (
+                f"no image_start found on disk; falling back from {model_type} -> {fallback}"
+            )
+            warnings = list(notes.get("warnings") or [])
+            if warning not in warnings:
+                warnings.append(warning)
+            notes["warnings"] = warnings
+            notes["model_fallback"] = {
+                "from": model_type,
+                "to": fallback,
+                "reason": "no image_start",
+            }
+    elif image_start:
         settings["image_start"] = str(image_start)
         settings["image_prompt_type"] = "S"
     audio_guide = attachments.get("audio_guide")
@@ -628,6 +678,14 @@ class WanGPCliBackend(VideoBackend):
         queue_path.parent.mkdir(parents=True, exist_ok=True)
         attach_shot_media(shot, board, Path(work), audio_fallback=self.audio_fallback)
         settings = wangp_settings_for_shot(shot, board, quality=self.quality)
+        fallback = (shot.get("_attachment_notes") or {}).get("model_fallback")
+        if fallback:
+            print(
+                f"[opsis] {shot.get('id', 'shot')}: no image_start found on disk; "
+                f"falling back from {fallback['from']} -> {fallback['to']}",
+                file=sys.stderr,
+                flush=True,
+            )
         notes_path = queue_path.with_name(queue_path.name.split(".")[0] + ".opsis-attachments.json")
         from opsis.provenance import redact_text
 

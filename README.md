@@ -177,7 +177,7 @@ Each exported `shot-NNN-aK.wangp.json` queue item now carries:
 
 - `prompt`: the composed prompt (identity, look, motion, acting beats).
 - `negative_prompt`: the merged negative prompt.
-- `image_start` (with `image_prompt_type: "S"`): the shot `keyframe` or `keyframe_image` if that file exists, otherwise the persona face sheet. Paths are absolute, because WanGP resolves relative media paths against its own folder.
+- `image_start` (with `image_prompt_type: "S"`): the shot `keyframe` or `keyframe_image` if that file exists, otherwise the persona face sheet. If an image-to-video-only model (`i2v_2_2`) ends up with no `image_start`, Opsis switches that shot to text-to-video (`t2v_2_2`) instead of animating a black frame, logs `[opsis] <shot>: no image_start found on disk; falling back from i2v_2_2 -> t2v_2_2`, and records `model_fallback` in the shot attachments. Hybrid `ti2v_2_2` already does text-to-video without a start image, and lip-sync `s2v_2_2` is left unchanged. Paths are absolute, because WanGP resolves relative media paths against its own folder.
 - `audio_guide` (with `audio_prompt_type: "A"`) for `s2v` lip-sync shots: the vocal stem (storyboard `vocal_stem`, or the `--audio` master if the stem is missing) sliced from `start_s` to `end_s` into `<out-dir>/audio-slices/shot-NNN.wav`.
 
 A sidecar `shot-NNN-aK.opsis-attachments.json` records which image and audio were attached and why. The produce `manifest.json` records the same under `attachments`, plus persona resolution under `personas`.

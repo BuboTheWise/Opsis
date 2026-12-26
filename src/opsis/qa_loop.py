@@ -96,22 +96,44 @@ def select_preview_shots(
 
 
 
+def _contains_phrase(text: str, phrase: str) -> bool:
+    """Case-insensitive phrase check so a retry hint is never stacked twice."""
+    return phrase.strip().lower() in (text or "").lower()
+
+
+def _append_hint_once(text: str, phrase: str) -> str:
+    if _contains_phrase(text, phrase):
+        return text
+    return (text.rstrip() + " " + phrase).strip()
+
+
 def _adjust_failed_shot(shot: dict[str, Any], attempt: int, codes: list[str]) -> dict[str, Any]:
     updated = copy.deepcopy(shot)
     updated["seed"] = int(shot.get("seed") or 0) + 9973 * attempt
     motion = str(updated.get("motion_prompt") or "")
-    if "FROZEN_CLIP" in codes and "clear subject motion" not in motion:
-        motion = (motion + " Clear subject motion and a slow camera move.").strip()
-    if "BLACK_FRAMES" in codes and "visible lighting" not in motion:
-        motion = (motion + " Visible lighting, readable subject.").strip()
+    before = motion
+    added_phrases: list[str] = []
+    if "FROZEN_CLIP" in codes:
+        phrase = "Clear subject motion and a slow camera move."
+        if not _contains_phrase(motion, "clear subject motion") and not _contains_phrase(motion, phrase):
+            motion = _append_hint_once(motion, phrase)
+            added_phrases.append(phrase)
+    if "BLACK_FRAMES" in codes:
+        phrase = "Visible lighting, readable subject."
+        if not _contains_phrase(motion, "visible lighting") and not _contains_phrase(motion, phrase):
+            motion = _append_hint_once(motion, phrase)
+            added_phrases.append(phrase)
     if "FLICKER_SPIKE" in codes:
         updated["guidance_scale"] = max(1.0, float(updated.get("guidance_scale") or 5.0) - 0.5)
-        if "steady lighting" not in motion:
-            motion = (motion + " Steady lighting.").strip()
-    if "composed_prompt" in updated and motion != str(shot.get("motion_prompt") or ""):
-        added = motion[len(str(shot.get("motion_prompt") or "")):].strip()
-        if added and added not in updated["composed_prompt"]:
-            updated["composed_prompt"] = updated["composed_prompt"].rstrip() + " " + added
+        phrase = "Steady lighting."
+        if not _contains_phrase(motion, "steady lighting"):
+            motion = _append_hint_once(motion, phrase)
+            added_phrases.append(phrase)
+    if "composed_prompt" in updated and motion != before:
+        composed = str(updated["composed_prompt"])
+        for phrase in added_phrases:
+            composed = _append_hint_once(composed, phrase)
+        updated["composed_prompt"] = composed
     updated["motion_prompt"] = motion
     return updated
 

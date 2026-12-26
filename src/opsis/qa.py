@@ -111,11 +111,26 @@ def _mad(a: bytes, b: bytes) -> float:
     return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
 
 
+# A frame is black only when it is dark AND has no visible highlight.
+# Mean luma alone rejects dark cyber-noir shots (a small glowing LED or rain
+# on dark glass) whose average is low but whose peak is clearly lit.
+BLACK_MEAN_LUMA = 16.0
+BLACK_PEAK_LUMA = 32
+
+
+def _frame_is_black(frame: bytes) -> bool:
+    if not frame:
+        return True
+    mean = _mean(frame)
+    peak = max(frame)
+    return mean < BLACK_MEAN_LUMA and peak < BLACK_PEAK_LUMA
+
+
 def analyze_frames(frames: list[bytes]) -> dict[str, Any]:
     if not frames:
         return {"frame_count": 0, "black_ratio": 1.0, "motion": 0.0, "max_luma_jump": 0.0}
     means = [_mean(f) for f in frames]
-    black = sum(1 for m in means if m < 16.0)
+    black = sum(1 for f in frames if _frame_is_black(f))
     diffs = [_mad(frames[i], frames[i - 1]) for i in range(1, len(frames))]
     jumps = [abs(means[i] - means[i - 1]) for i in range(1, len(means))]
     motion = sum(diffs) / len(diffs) if diffs else 0.0
