@@ -8,6 +8,7 @@ tests and dry orchestration can run without a GPU.
 from __future__ import annotations
 
 import json
+import re
 import os
 import shutil
 import signal
@@ -28,6 +29,7 @@ class RenderResult:
     path: Path
     backend: str
     detail: str = ""
+    metrics: dict[str, Any] | None = None
 
 
 class VideoBackend:
@@ -475,18 +477,38 @@ def run_in_process_group(
     env: dict[str, str],
     timeout: float,
     stream: bool,
+    capture: list[str] | None = None,
+    capture_t0: float | None = None,
 ) -> subprocess.CompletedProcess:
-    """Run cmd in its own session; kill the whole group on timeout or Ctrl-C."""
+    """Run cmd in its own session; kill the whole group on timeout or Ctrl-C.
+
+    When ``capture`` is a list, the child's combined output is read through a
+    pipe, forwarded live to stderr (if ``stream``), and appended to the list
+    as ``[opsis +<elapsed>s] <segment>`` lines for metrics parsing.
+    """
     kwargs: dict[str, Any] = {"cwd": cwd, "env": env, "text": True}
     if os.name == "posix":
         kwargs["start_new_session"] = True
-    if stream:
+    if capture is not None:
+        kwargs["stdout"] = subprocess.PIPE
+        kwargs["stderr"] = subprocess.STDOUT
+    elif stream:
         kwargs["stdout"] = sys.stderr
         kwargs["stderr"] = sys.stderr
     else:
         kwargs["stdout"] = subprocess.PIPE
         kwargs["stderr"] = subprocess.PIPE
     proc = subprocess.Popen(cmd, **kwargs)
+    if capture is not None and getattr(proc, "stdout", None) is not None and hasattr(proc.stdout, "fileno"):
+        try:
+            text = _pump_output(proc, timeout=timeout, stream=stream, capture=capture, t0=capture_t0 or time.time())
+        except subprocess.TimeoutExpired:
+            terminate_process_group(proc)
+            raise
+        except BaseException:
+            terminate_process_group(proc)
+            raise
+        return subprocess.CompletedProcess(cmd, proc.returncode, text, "")
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -500,7 +522,81 @@ def run_in_process_group(
         # KeyboardInterrupt, SystemExit, or anything else: never leave GPU workers behind.
         terminate_process_group(proc)
         raise
+    if capture is not None:
+        capture.append((stdout or "") + (stderr or ""))
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout or "", stderr or "")
+
+
+def _pump_output(
+    proc: "subprocess.Popen[Any]",
+    *,
+    timeout: float,
+    stream: bool,
+    capture: list[str],
+    t0: float,
+) -> str:
+    """Forward child output live and capture it with elapsed-time prefixes."""
+    import selectors
+
+    sel = selectors.DefaultSelector()
+    fd = proc.stdout.fileno()
+    sel.register(fd, selectors.EVENT_READ)
+    deadline = time.monotonic() + timeout
+    pending = b""
+    raw_all: list[bytes] = []
+    max_capture = 4_000_000
+    captured = 0
+
+    def emit(segment: bytes) -> None:
+        nonlocal captured
+        if not segment.strip() or captured > max_capture:
+            return
+        line = f"[opsis +{time.time() - t0:.1f}s] " + segment.decode("utf-8", errors="replace").rstrip()
+        capture.append(line)
+        captured += len(line)
+
+    timed_out = False
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            timed_out = True
+            break
+        events = sel.select(timeout=min(remaining, 1.0))
+        if not events:
+            if proc.poll() is not None:
+                break
+            continue
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError:
+            chunk = b""
+        if not chunk:
+            break
+        raw_all.append(chunk)
+        if stream:
+            try:
+                sys.stderr.write(chunk.decode("utf-8", errors="replace"))
+                sys.stderr.flush()
+            except (OSError, ValueError):
+                pass
+        pending += chunk
+        parts = re.split(rb"[\r\n]", pending)
+        pending = parts.pop()
+        for part in parts:
+            emit(part)
+    emit(pending)
+    sel.close()
+    if timed_out:
+        raise subprocess.TimeoutExpired(proc.args, timeout)
+    try:
+        proc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        terminate_process_group(proc)
+    try:
+        proc.stdout.close()
+    except (OSError, ValueError):
+        pass
+    return b"".join(raw_all).decode("utf-8", errors="replace")
 
 
 class WanGPCliBackend(VideoBackend):
@@ -566,6 +662,9 @@ class WanGPCliBackend(VideoBackend):
         if stream:
             print(f"[opsis] rendering {shot_id} (attempt {attempt}, model {model}) ...", file=sys.stderr, flush=True)
         t0 = time.time()
+        captured: list[str] = []
+        proc = None
+        failure: RenderResult | None = None
         try:
             env = dict(self.env) if self.env is not None else dict(os.environ)
             env.setdefault("PYTHONUNBUFFERED", "1")
@@ -578,11 +677,70 @@ class WanGPCliBackend(VideoBackend):
                 env=env,
                 timeout=shot_timeout_s(),
                 stream=stream,
+                capture=captured,
+                capture_t0=t0,
             )
         except subprocess.TimeoutExpired:
-            return RenderResult(False, out_path, self.name, f"WanGP timed out after {shot_timeout_s():g}s and its process group was killed")
+            failure = RenderResult(False, out_path, self.name, f"WanGP timed out after {shot_timeout_s():g}s and its process group was killed")
         except OSError as exc:
-            return RenderResult(False, out_path, self.name, str(exc))
+            failure = RenderResult(False, out_path, self.name, str(exc))
+        log_text = "\n".join(captured)
+        self._write_log(out_path, log_text)
+        metrics = self._metrics_from_log(log_text, queue, mmgp_profile, time.time() - t0)
+        if failure is not None:
+            failure.metrics = metrics
+            return failure
+        result = self._collect_result(proc, out_path, t0)
+        result.metrics = metrics
+        return result
+
+    def _write_log(self, out_path: Path, log_text: str) -> None:
+        """Keep the WanGP console output next to the shot for later metrics import."""
+        if not log_text.strip():
+            return
+        try:
+            from opsis.provenance import redact_text
+
+            log_path = out_path.with_name(out_path.stem + ".wangp.log")
+            log_path.write_text(redact_text(log_text) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    def _metrics_from_log(self, log_text: str, queue: Path, mmgp_profile: str | None, wall_s: float) -> dict[str, Any]:
+        from opsis.metrics import parse_wangp_log
+
+        parsed = parse_wangp_log(log_text)
+        settings: dict[str, Any] = {}
+        try:
+            settings = json.loads(queue.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        fps = settings.get("fps")
+        try:
+            fps = int(float(settings.get("force_fps") or fps))
+        except (TypeError, ValueError):
+            pass
+        model_type = settings.get("model_type")
+        model = {
+            "ti2v_2_2": "wan2.2-ti2v-5b", "t2v_2_2": "wan2.2-t2v-a14b",
+            "i2v_2_2": "wan2.2-i2v-a14b", "s2v_2_2": "wan2.2-s2v-14b",
+        }.get(str(model_type), str(model_type) if model_type else None)
+        return {
+            "model": model,
+            "quality": self.quality,
+            "mmgp_profile": parsed.get("mmgp_profile") or mmgp_profile,
+            "resolution": settings.get("resolution"),
+            "frames": settings.get("video_length"),
+            "fps": fps,
+            "steps": settings.get("num_inference_steps") or parsed.get("steps"),
+            "windows": parsed.get("windows"),
+            "load_s": parsed.get("load_s"),
+            "denoise_s": parsed.get("denoise_s"),
+            "sec_per_it": parsed.get("sec_per_it"),
+            "wall_s": round(wall_s, 1),
+        }
+
+    def _collect_result(self, proc: Any, out_path: Path, t0: float) -> RenderResult:
         if proc.returncode != 0:
             detail = ((proc.stderr or proc.stdout or "")[-400:]) or f"WanGP exited with code {proc.returncode}"
             return RenderResult(False, out_path, self.name, detail)

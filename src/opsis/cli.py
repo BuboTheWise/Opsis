@@ -321,6 +321,123 @@ def cmd_persona(args: argparse.Namespace) -> int:
     return 0
 
 
+
+def cmd_score(args: argparse.Namespace) -> int:
+    from opsis import metrics as m
+
+    results_dir = Path(args.results_dir) if args.results_dir else m.default_results_dir()
+    action = args.action
+    if action == "validate":
+        if not args.target:
+            payload = {"ok": False, "error": "validate needs a result file", "hints": ["Run opsis score validate results/<record_id>.json"]}
+            _print(payload, True)
+            return 2
+        try:
+            doc = json.loads(Path(args.target).read_text(encoding="utf-8"))
+            errs = m.validate(doc)
+        except (OSError, ValueError) as exc:
+            errs = [f"unreadable JSON: {exc.__class__.__name__}"]
+        if args.json:
+            print(json.dumps({"file": Path(args.target).name, "valid": not errs, "errors": errs}, sort_keys=True))
+        elif errs:
+            for e in errs:
+                print(f"invalid: {e}")
+        else:
+            print("valid")
+        return 2 if errs else 0
+
+    if action == "leaderboard":
+        good, bad = m.load_results(results_dir)
+        md = m.render_leaderboard(good)
+        written = None
+        if args.write:
+            out = Path(args.out) if args.out else results_dir.parent / "SCORECARD.md"
+            out.write_text(md, encoding="utf-8")
+            written = out.name
+        if args.json:
+            print(json.dumps({"count": len(good), "invalid": bad, "written": written, "markdown": md}, indent=2, sort_keys=True))
+        else:
+            if written:
+                print(f"wrote {written} ({len(good)} results)", file=sys.stderr)
+            else:
+                sys.stdout.write(md)
+            for name, errs in bad.items():
+                print(f"invalid: {name}: " + "; ".join(errs), file=sys.stderr)
+        return 2 if bad else 0
+
+    if action == "record":
+        report = m.record(
+            Path(args.target) if args.target else None,
+            results_dir=results_dir,
+            shot=args.shot,
+            log=Path(args.log) if args.log else None,
+            write=not args.dry_run,
+            include_failed=args.include_failed,
+        )
+        if args.json:
+            print(json.dumps(report, indent=2))
+        elif not report.get("ok") and not report.get("records"):
+            print(f"[opsis score] {report.get('error')}", file=sys.stderr)
+            for h in report.get("hints") or []:
+                print(f"  hint: {h}", file=sys.stderr)
+        else:
+            for rec in report.get("records") or []:
+                t, r = rec["timings"], rec["render"]
+                print(
+                    f"[opsis score] {rec['hardware']['label']} | {r['model']} | {r['quality']} | "
+                    f"{r['resolution']} {r['frames']}f {r['steps']} steps | s/it {t['sec_per_it']} | wall {t['wall_s']} s | {rec['status']}"
+                )
+            for name in report.get("written") or []:
+                print(f"[opsis score] wrote {report['results_dir']}/{name}", file=sys.stderr)
+            for name, errs in (report.get("invalid") or {}).items():
+                print(f"invalid: {name}: " + "; ".join(errs), file=sys.stderr)
+            if report.get("ok"):
+                print("[opsis score] next: opsis score leaderboard --write", file=sys.stderr)
+        return 0 if report.get("ok") else 2
+
+    if action == "show":
+        renders = Path(args.target) if args.target else m.find_latest_renders()
+        if renders is None:
+            _print({"ok": False, "error": "no renders folder found", "hints": ["Pass the renders folder: opsis score show <renders-dir>"]}, True)
+            return 2
+        if renders.is_file():
+            renders = renders.parent
+        local = None
+        try:
+            local = json.loads((renders / "metrics.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            local = None
+        if not isinstance(local, dict):
+            log_text = Path(args.log).read_text(encoding="utf-8", errors="ignore") if args.log else None
+            local = m.reconstruct_local(renders, log_text)
+        if args.json:
+            print(json.dumps(m.scrub(local), indent=2))
+        else:
+            hw = local.get("hardware") or {}
+            print(f"hardware: {hw.get('label')} ({hw.get('profile')})")
+            for s_ in local.get("shots") or []:
+                print(
+                    f"{s_.get('shot_id')} attempt {s_.get('attempt')}: {s_.get('model')} {s_.get('quality')} "
+                    f"{s_.get('resolution')} {s_.get('frames')}f {s_.get('steps')} steps | s/it {s_.get('sec_per_it')} | "
+                    f"wall {s_.get('wall_s')} s | peak VRAM {s_.get('peak_vram_mb')} MB | {s_.get('status')}"
+                )
+            print("next: opsis score record " + renders.name)
+        return 0
+
+    payload = {
+        "ok": False,
+        "error": "opsis score needs an action",
+        "hints": [
+            "opsis score show [renders-dir]",
+            "opsis score record [renders-dir] [--shot 001] [--log file]",
+            "opsis score validate results/<record_id>.json",
+            "opsis score leaderboard --write",
+        ],
+    }
+    _print(payload, True)
+    return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="opsis", description="Local-first AI video studio orchestrator for WanGP and Wan 2.2.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -434,6 +551,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--profile", default=None)
     p.add_argument("--gpu", default=None)
     p.set_defaults(func=cmd_profiles)
+
+    p = sub.add_parser("score", help="Hardware metrics scorecard: show, record, validate, leaderboard (Polygraph-style)")
+    p.add_argument("action", nargs="?", choices=["show", "record", "validate", "leaderboard"])
+    p.add_argument("target", nargs="?", help="renders dir (show/record) or result file (validate)")
+    p.add_argument("--results-dir", default=None, help="Ledger directory (default: <Opsis checkout>/results)")
+    p.add_argument("--shot", default=None, help="Record only this shot, for example 001")
+    p.add_argument("--log", default=None, help="Saved WanGP console output to parse for s/it and timings")
+    p.add_argument("--include-failed", action="store_true", help="Also record failed attempts")
+    p.add_argument("--dry-run", action="store_true", help="Show the scrubbed records without writing them")
+    p.add_argument("--write", action="store_true", help="leaderboard: write SCORECARD.md")
+    p.add_argument("--out", default=None, help="leaderboard: output file (default: SCORECARD.md beside results/)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_score)
 
     p = sub.add_parser("assemble", help="Trim, concatenate, mux audio, and strip metadata")
     p.add_argument("--storyboard", required=True)

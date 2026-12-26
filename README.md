@@ -204,11 +204,29 @@ opsis assemble --storyboard shots.json --clips-dir runs/final/shots --audio mast
 | `opsis qa` | Checks one clip for black frames, frozen motion, flicker, duration, size, and fps |
 | `opsis produce` | Closed-loop render, QA, retry, and assemble. Accepts `--profile`, `--gpu`, `--test [N]`, `--shots`, `--persona`, `--look`, `--burn-lyrics`, and `--quality draft\|fast\|final` |
 | `opsis persona` | `pull`, `import`, `list`, and `show` offline persona bundles |
+| `opsis score` | Hardware metrics scorecard: `show`, `record`, `validate`, and `leaderboard` (Polygraph-style `results/` + `SCORECARD.md`) |
 | `opsis assemble` | Trims to the shot windows, concatenates, muxes audio, strips metadata. `--burn-lyrics` burns lyric subtitles |
 
 Every verb accepts `--json`.
 
 Shot QA failure codes: `BLACK_FRAMES`, `FROZEN_CLIP`, `INVALID_VIDEO`, `FLICKER_SPIKE`, `DURATION_MISMATCH`, `RESOLUTION_MISMATCH`, `FPS_MISMATCH`. Each failure includes a short remediation hint.
+
+## Hardware metrics and scorecard
+
+Opsis records render speed the same way Polygraph records model scorecards: one scrubbed JSON result per measurement in `results/<record_id>.json` (schema `opsis-scorecard/1`), and a generated Markdown comparison in [`SCORECARD.md`](SCORECARD.md).
+
+Every `opsis produce` run writes `metrics.json` into its renders folder, with the GPU product label (for example `NVIDIA GeForce RTX 3090 (24 GB)` or `AMD Radeon BC-250 (16 GB UMA)`), the Polygraph hardware profile (`gpu-24gb`, `apu-16gb-unified`, ...), RAM, CPU cores, OS and architecture, software versions, and per shot the model, quality preset, MMGP profile, resolution, frames, fps, steps, sliding windows, load time, denoise time, `s/it` parsed from the WanGP progress bar, wall time, and peak VRAM when it can be read. The WanGP console output is kept beside each shot as `shots/<shot>-a<N>.wangp.log`. Set `OPSIS_METRICS=0` to turn this off.
+
+```bash
+opsis score show <renders-dir>                 # print the local metrics
+opsis score record <renders-dir> --shot 001    # copy scrubbed records into results/
+opsis score validate results/<record_id>.json
+opsis score leaderboard --write               # rebuild SCORECARD.md
+```
+
+Renders made before `metrics.json` existed can still be recorded: `opsis score record <renders-dir>` reads the WanGP settings and file times, and `--log <file>` adds `s/it`, windows, and load time from saved console output.
+
+Records never contain hostnames, usernames, home paths, email addresses, IP addresses, prompts, shot ids, or project names. `opsis score validate` rejects records that do. To share numbers from your hardware, open a pull request with your `results/*.json` file and the regenerated `SCORECARD.md`.
 
 ## Privacy and provenance
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,7 @@ from opsis.hardware import HardwareError, apply_device_env, resolve_selection
 from opsis.vram import unload_ollama_models
 from opsis.provenance import build_manifest, safe_relpath, sha256_file, write_manifest
 from opsis.qa import evaluate_shot
+from opsis.provenance import utc_now
 from opsis.schema import load_json, validate_storyboard
 from opsis.vram import vram_handoff
 
@@ -169,6 +172,16 @@ def produce(
     strict_handoff = bool(selection.get("strict_ollama_handoff"))
 
     attempts: list[dict[str, Any]] = []
+    shot_metrics: list[dict[str, Any]] = []
+    metrics_snapshot: dict[str, Any] | None = None
+    metrics_enabled = os.environ.get("OPSIS_METRICS", "").strip().lower() not in {"0", "off", "false"}
+    if metrics_enabled:
+        try:
+            from opsis.metrics import hardware_snapshot
+
+            metrics_snapshot = hardware_snapshot(selection)
+        except Exception:  # noqa: BLE001 - metrics must never break a render
+            metrics_snapshot = None
     chosen: dict[str, Path] = {}
     failed_shots: list[str] = []
     next_actions: list[str] = []
@@ -182,6 +195,16 @@ def produce(
                 if strict_handoff and unload_ollama:
                     unload_ollama_models(base_url=ollama_url)
                 clip = shots_dir / f"{shot['id']}-a{attempt}.mp4"
+                attempt_started = time.time()
+                sampler = None
+                if metrics_enabled:
+                    try:
+                        from opsis.metrics import PeakMemorySampler
+
+                        sampler = PeakMemorySampler()
+                        sampler.__enter__()
+                    except Exception:  # noqa: BLE001
+                        sampler = None
                 if not isinstance(engine, WanGPCliBackend):
                     from opsis.backends import attach_shot_media
 
@@ -221,6 +244,27 @@ def produce(
                     "backend_detail": rendered.detail,
                 }
                 attempts.append(record)
+                if metrics_enabled:
+                    peak = None
+                    if sampler is not None:
+                        try:
+                            sampler.__exit__(None, None, None)
+                            peak = sampler.peak_mb
+                        except Exception:  # noqa: BLE001
+                            peak = None
+                    entry = dict(getattr(rendered, "metrics", None) or {})
+                    entry.setdefault("model", shot.get("model") or "wan2.2-i2v-a14b")
+                    entry.setdefault("quality", quality if isinstance(engine, WanGPCliBackend) else None)
+                    entry.setdefault("wall_s", round(time.time() - attempt_started, 1))
+                    entry.update({
+                        "shot_id": shot["id"],
+                        "attempt": attempt,
+                        "backend": engine.name,
+                        "peak_vram_mb": round(peak, 1) if peak is not None else None,
+                        "status": record["status"],
+                        "finished_utc": utc_now(),
+                    })
+                    shot_metrics.append(entry)
                 if clip.exists():
                     best_path = clip
                 if qa.get("ok"):
@@ -314,5 +358,29 @@ def produce(
     )
     if failed_shots and not allow_best_effort:
         manifest["shipped"] = False
+    if metrics_enabled and metrics_snapshot is not None:
+        try:
+            from opsis.metrics import METRICS_SCHEMA, write_local_metrics
+
+            local = {
+                "schema": METRICS_SCHEMA,
+                "created_utc": utc_now(),
+                "backend": engine.name,
+                "quality": quality,
+                "hardware": metrics_snapshot["hardware"],
+                "software": metrics_snapshot["software"],
+                "shots": shot_metrics,
+            }
+            write_local_metrics(out, local)
+            manifest["metrics"] = {
+                "file": "metrics.json",
+                "shots": [
+                    {k: e.get(k) for k in ("shot_id", "attempt", "status", "sec_per_it", "wall_s", "peak_vram_mb")}
+                    for e in shot_metrics
+                ],
+                "record_hint": "Record these numbers for the hardware scorecard: opsis score record <renders-dir>",
+            }
+        except Exception:  # noqa: BLE001
+            pass
     write_manifest(manifest, out / "manifest.json")
     return manifest, exit_code

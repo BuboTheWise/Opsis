@@ -86,3 +86,11 @@ Wan 2.2 frames are counted at 16 fps so a 5–8 s shot fits one 129-frame window
 - Keep clips original. Do not use copyrighted footage, voices, or audio as generation inputs.
 - Use only the Apache 2.0 models in `pins.json`.
 - Do not write personal names, usernames, home paths, or private hostnames into storyboards or manifests.
+
+## Hardware metrics
+
+- Every `opsis produce` writes `metrics.json` in the renders folder (GPU label such as RTX 3090 or BC-250, quality, resolution, frames, steps, windows, `s/it`, wall time, peak VRAM).
+- `opsis score show <renders-dir>` prints it.
+- `opsis score record <renders-dir> --shot 001` writes scrubbed `results/<record_id>.json` (schema `opsis-scorecard/1`). For older renders add `--log <saved console output>`.
+- `opsis score leaderboard --write` rebuilds `SCORECARD.md`, which compares hardware side by side.
+- Never add hostnames, usernames, home paths, prompts, or project names to records.
