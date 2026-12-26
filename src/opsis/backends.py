@@ -371,20 +371,32 @@ class WanGPCliBackend(VideoBackend):
             "--process", str(queue.resolve()),
             "--output-dir", str(out_path.parent.resolve()),
         ]
+        shot_id = shot.get("id", "shot")
+        model = shot.get("model", "wan2.2")
+        stream = os.environ.get("OPSIS_QUIET", "").strip() not in {"1", "true", "yes"}
+        if stream:
+            print(f"[opsis] rendering {shot_id} (attempt {attempt}, model {model}) ...", file=sys.stderr, flush=True)
         try:
-            proc = subprocess.run(
-                cmd,
-                cwd=str(self.wangp_dir.resolve()),
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=3600,
-                env=self.env,
-            )
+            env = dict(self.env) if self.env is not None else dict(os.environ)
+            env.setdefault("PYTHONUNBUFFERED", "1")
+            run_kwargs: dict[str, Any] = {
+                "cwd": str(self.wangp_dir.resolve()),
+                "check": False,
+                "text": True,
+                "timeout": 3600,
+                "env": env,
+            }
+            if stream:
+                run_kwargs["stdout"] = sys.stderr
+                run_kwargs["stderr"] = sys.stderr
+            else:
+                run_kwargs["capture_output"] = True
+            proc = subprocess.run(cmd, **run_kwargs)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return RenderResult(False, out_path, self.name, str(exc))
         if proc.returncode != 0:
-            return RenderResult(False, out_path, self.name, (proc.stderr or proc.stdout)[-400:])
+            detail = ((proc.stderr or proc.stdout or "")[-400:]) or f"WanGP exited with code {proc.returncode}"
+            return RenderResult(False, out_path, self.name, detail)
         if out_path.exists():
             return RenderResult(True, out_path, self.name, "rendered")
         videos = sorted(out_path.parent.glob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True)
