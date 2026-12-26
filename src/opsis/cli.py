@@ -187,9 +187,10 @@ def cmd_produce(args: argparse.Namespace) -> int:
             }
             _print(payload, args.json)
             return 2
+        resolved_out_dir = Path(args.out_dir) if args.out_dir else (Path(storyboard).resolve().parent / "renders")
         manifest, code = produce(
             storyboard,
-            args.out_dir,
+            resolved_out_dir,
             backend_name=backend,
             max_attempts=max_attempts,
             allow_best_effort=args.allow_best_effort,
@@ -222,6 +223,19 @@ def cmd_produce(args: argparse.Namespace) -> int:
         _print(payload, args.json)
         return 2
     _print(manifest, args.json)
+    if not args.json:
+        out_abs = resolved_out_dir.resolve()
+        final_video = (manifest.get("outputs") or {}).get("video")
+        if code == 0 and final_video:
+            print(f"[opsis] output -> {(out_abs / final_video).resolve()}", file=sys.stderr)
+        else:
+            first_err = ""
+            for att in manifest.get("attempts") or []:
+                if att.get("status") != "passed" and att.get("backend_detail"):
+                    first_err = str(att["backend_detail"]).strip().splitlines()[-1][:160]
+                    break
+            suffix = f" ({first_err})" if first_err else ""
+            print(f"[opsis] failed -> see {(out_abs / 'manifest.json').resolve()}{suffix}", file=sys.stderr)
     return code
 
 
@@ -355,7 +369,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("produce", help="Render shots, QA them, retry failures, and assemble")
     p.add_argument("input", help="shots.json or an opsis-job/1 file")
-    p.add_argument("--out-dir", default="runs/produce")
+    p.add_argument("--out-dir", default=None, help="Output directory (default: <storyboard-dir>/renders)")
     p.add_argument("--backend", default=None, choices=["mock", "wangp-cli", "wangp-mcp", "comfyui"])
     p.add_argument("--max-attempts", type=int, default=None)
     p.add_argument("--allow-best-effort", action="store_true")
