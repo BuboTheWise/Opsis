@@ -219,6 +219,12 @@ def save_config(selection: dict[str, Any], path: Path | None = None) -> Path:
         "backend": selection.get("backend"),
         "device_env": selection.get("device_env") or {},
     }
+    # Keep install locations recorded by bootstrap.sh across config rewrites.
+    previous = load_config(target) or {}
+    for key in ("install_dir", "wangp_dir"):
+        value = selection.get(key) or previous.get(key)
+        if value:
+            payload[key] = str(value)
     target.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return target
 
@@ -505,28 +511,84 @@ def _rocm_smi_gpus(text: str) -> list[dict[str, Any]]:
     return [gpus[k] for k in sorted(gpus)]
 
 
-def _lspci_amd(text: str) -> list[dict[str, str]]:
-    rows = []
+_LSPCI_DISPLAY_CLASS = re.compile(r"\[(0300|0302|0380)\]")
+_LSPCI_DISPLAY_NAME = re.compile(r"vga compatible controller|3d controller|display controller", re.IGNORECASE)
+_LSPCI_IDS = re.compile(r"\[([0-9a-fA-F]{4}):([0-9a-fA-F]{4})\]")
+_PCI_VENDORS = {"1002": "amd", "10de": "nvidia", "8086": "intel"}
+
+
+def lspci_display_devices(text: str) -> list[dict[str, str]]:
+    """Return only real display/GPU lines from `lspci -nn` output.
+
+    Every other PCI function (host bridges, USB, audio, Ethernet, Wi-Fi,
+    NVMe, SMBus, ...) is rejected. The vendor comes from the PCI vendor ID
+    ([1002: AMD, [10de: NVIDIA, [8086: Intel); a line with no known vendor
+    ID is never assumed to be AMD.
+    """
+    rows: list[dict[str, str]] = []
     for line in text.splitlines():
-        lower = line.lower()
-        if not any(tok in lower for tok in ("vga", "display", "3d controller", "1002", "amd", "ati")):
+        if not (_LSPCI_DISPLAY_CLASS.search(line) or _LSPCI_DISPLAY_NAME.search(line)):
             continue
-        ids = re.findall(r"\[([0-9a-fA-F]{4}):([0-9a-fA-F]{4})\]", line)
-        device = ""
-        amd = "amd" in lower or "ati" in lower or "cyan skillfish" in lower or "bc-250" in lower
-        for vendor, dev in ids:
-            if vendor.lower() == "1002":
-                device = "0x" + dev.lower()
-                amd = True
-        if amd:
-            rows.append({"line": line.strip(), "device": device})
+        ids = _LSPCI_IDS.findall(line)
+        vendor_id = ""
+        device_id = ""
+        vendor = ""
+        for vid, did in ids:
+            if vid.lower() in _PCI_VENDORS:
+                vendor_id = vid.lower()
+                device_id = did.lower()
+                vendor = _PCI_VENDORS[vendor_id]
+                break
+        if not vendor:
+            # No numeric vendor ID: fall back to an explicit vendor name on a display line only.
+            if ids:
+                continue
+            low = line.lower()
+            if re.search(r"\b(amd|ati)\b|advanced micro devices|cyan skillfish|bc-250", low):
+                vendor = "amd"
+            elif "nvidia" in low:
+                vendor = "nvidia"
+            elif "intel" in low:
+                vendor = "intel"
+            else:
+                continue
+        rows.append({
+            "line": line.strip(),
+            "vendor": vendor,
+            "vendor_id": vendor_id,
+            "device": ("0x" + device_id) if device_id else "",
+        })
     return rows
+
+
+def _lspci_amd(text: str) -> list[dict[str, str]]:
+    return [
+        {"line": row["line"], "device": row["device"]}
+        for row in lspci_display_devices(text)
+        if row["vendor"] == "amd"
+    ]
 
 
 def detect_gpus(fixture: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     probes = _probe_bundle(fixture)
     gpus: list[dict[str, Any]] = []
-    gpus.extend(_parse_nvidia(str(probes.get("nvidia_smi") or "")))
+    nvidia = _parse_nvidia(str(probes.get("nvidia_smi") or ""))
+    if not nvidia:
+        # nvidia-smi missing or empty: fall back to NVIDIA display controllers from lspci.
+        for i, row in enumerate(r for r in lspci_display_devices(str(probes.get("lspci") or "")) if r["vendor"] == "nvidia"):
+            nvidia.append({
+                "vendor_index": i,
+                "name": row["line"],
+                "vendor": "nvidia",
+                "memory_gb": 0.0,
+                "backend": "cuda",
+                "kind": "discrete",
+                "supported": False,
+                "pci_id": row.get("device") or None,
+                "gfx": None,
+                "source": "lspci",
+            })
+    gpus.extend(nvidia)
 
     rocminfo = str(probes.get("rocminfo") or "")
     rocm_smi = str(probes.get("rocm_smi") or "")

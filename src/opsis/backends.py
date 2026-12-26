@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import subprocess
 import urllib.error
 import urllib.request
@@ -266,6 +267,57 @@ def attach_shot_media(
     return notes
 
 
+def _config_wangp_dir() -> str | None:
+    """Read wangp_dir (or install_dir/engines/Wan2GP) recorded by bootstrap.sh."""
+    try:
+        from opsis.hardware import load_config
+    except ImportError:
+        return None
+    cfg = load_config() or {}
+    if cfg.get("wangp_dir"):
+        return str(cfg["wangp_dir"])
+    if cfg.get("install_dir"):
+        return str(Path(str(cfg["install_dir"])) / "engines" / "Wan2GP")
+    return None
+
+
+def find_wangp(install_dir: str | Path | None = None) -> Path | None:
+    """Locate WanGP's wgp.py independent of the current working directory.
+
+    Order:
+      1. $OPSIS_WANGP_DIR
+      2. wangp_dir (or install_dir) saved in the Opsis config by bootstrap.sh
+      3. <repo root>/engines/Wan2GP from this file's location (editable installs)
+      4. ./engines/Wan2GP relative to the current directory
+      5. ~/.local/share/opsis/engines/Wan2GP
+    An explicit install_dir, when given, is checked right after the environment.
+    """
+    candidates: list[Path] = []
+    env = os.environ.get("OPSIS_WANGP_DIR")
+    if env:
+        candidates.append(Path(env).expanduser())
+    if install_dir:
+        candidates.append(Path(install_dir).expanduser() / "engines" / "Wan2GP")
+    cfg_dir = _config_wangp_dir()
+    if cfg_dir:
+        candidates.append(Path(cfg_dir).expanduser())
+    here = Path(__file__).resolve()
+    if len(here.parents) > 2:
+        candidates.append(here.parents[2] / "engines" / "Wan2GP")
+    candidates.append(Path.cwd() / "engines" / "Wan2GP")
+    candidates.append(Path.home() / ".local" / "share" / "opsis" / "engines" / "Wan2GP")
+    for cand in candidates:
+        wgp = cand if cand.name == "wgp.py" else cand / "wgp.py"
+        if wgp.is_file():
+            return wgp.resolve()
+    return None
+
+
+def wangp_python() -> str:
+    """Interpreter used to run wgp.py: the one running opsis (the Opsis venv)."""
+    return os.environ.get("OPSIS_WANGP_PYTHON") or sys.executable or "python3"
+
+
 class WanGPCliBackend(VideoBackend):
     """Export a WanGP settings JSON and run wgp.py --process headless."""
 
@@ -279,8 +331,12 @@ class WanGPCliBackend(VideoBackend):
         work_dir: str | Path | None = None,
         audio_fallback: str | Path | None = None,
     ) -> None:
-        self.wangp_dir = Path(wangp_dir or os.environ.get("OPSIS_WANGP_DIR") or "engines/Wan2GP")
-        self.python_exe = python_exe or os.environ.get("OPSIS_WANGP_PYTHON") or "python3"
+        if wangp_dir:
+            self.wangp_dir = Path(wangp_dir).expanduser()
+        else:
+            found = find_wangp()
+            self.wangp_dir = found.parent if found else Path("engines/Wan2GP")
+        self.python_exe = python_exe or wangp_python()
         self.env = env
         self.work_dir = Path(work_dir) if work_dir else None
         self.audio_fallback = audio_fallback
@@ -309,15 +365,16 @@ class WanGPCliBackend(VideoBackend):
         queue = out_path.with_suffix(".wangp.json")
         self.export_queue(shot, board, queue)
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        # cwd is the WanGP directory, so every path handed to wgp.py must be absolute.
         cmd = [
-            self.python_exe, str(wgp),
-            "--process", str(queue),
-            "--output-dir", str(out_path.parent),
+            self.python_exe, str(wgp.resolve()),
+            "--process", str(queue.resolve()),
+            "--output-dir", str(out_path.parent.resolve()),
         ]
         try:
             proc = subprocess.run(
                 cmd,
-                cwd=str(self.wangp_dir),
+                cwd=str(self.wangp_dir.resolve()),
                 check=False,
                 capture_output=True,
                 text=True,

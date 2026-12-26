@@ -49,19 +49,10 @@ def _disk(path: Path) -> dict[str, Any]:
 
 
 def find_wangp(install_dir: str | Path | None = None) -> Path | None:
-    candidates = []
-    if install_dir:
-        candidates.append(Path(install_dir) / "engines" / "Wan2GP" / "wgp.py")
-    env = os.environ.get("OPSIS_WANGP_DIR")
-    if env:
-        candidates.append(Path(env) / "wgp.py")
-    here = Path(__file__).resolve()
-    for parent in [Path.cwd(), *here.parents]:
-        candidates.append(parent / "engines" / "Wan2GP" / "wgp.py")
-    for cand in candidates:
-        if cand.exists():
-            return cand
-    return None
+    """Shared WanGP lookup (see opsis.backends.find_wangp)."""
+    from opsis.backends import find_wangp as _find
+
+    return _find(install_dir)
 
 
 def run_doctor(
@@ -73,7 +64,7 @@ def run_doctor(
     root = Path(install_dir) if install_dir else Path.cwd()
     ffmpeg = _which("ffmpeg")
     ffprobe = _which("ffprobe")
-    wangp = find_wangp(root)
+    wangp = find_wangp(install_dir)
     reachable, models = list_loaded_ollama_models(ollama_url)
     nvidia = _nvidia()
     disk = _disk(root if root.exists() else Path.cwd())

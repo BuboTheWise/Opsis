@@ -35,6 +35,10 @@ opsis produce shots.json --out-dir runs/demo --backend mock --json
 
 ## Hardware profiles
 
+On GPU profiles the `.venv` is built with Python 3.11 (preferred) or 3.12, never 3.13 or newer, because PyTorch CUDA/ROCm wheels and WanGP's `taichi` dependency have no wheels for those versions. The installer looks for `python3.11`, then `python3.12`, then `uv` (which can download a standalone CPython 3.11), and installs `uv` itself if none of those exist. A `.venv` left over from Python 3.13+ is removed and recreated automatically. Set `OPSIS_PYTHON` to force a specific interpreter. If PyTorch or the WanGP requirements fail to install, `bootstrap.sh` exits non-zero and does not print `Ready.`
+
+`bootstrap.sh` records `install_dir` and `wangp_dir` in the Opsis config, so `opsis produce --backend wangp-cli` finds WanGP when run from another project directory.
+
 `./bootstrap.sh` detects GPUs and picks a profile automatically. It chooses the supported GPU with the most memory. If more than one GPU is present, it prints every detected GPU, the selected profile, and the override flags.
 
 Detection does not fail when a probe is missing:

@@ -99,6 +99,26 @@ run_root() {
 }
 
 detect_distro() {
+  # Identify the OS family from uname -s and /etc/os-release, like the other
+  # BuboTheWise bootstraps. Falls back to whichever package manager exists.
+  local kernel id like
+  kernel="$(uname -s 2>/dev/null || echo unknown)"
+  if [[ "$kernel" == "Darwin" ]]; then
+    echo "macos"
+    return 0
+  fi
+  id=""
+  like=""
+  if [[ -r /etc/os-release ]]; then
+    id="$(. /etc/os-release 2>/dev/null; printf '%s' "${ID:-}")"
+    like="$(. /etc/os-release 2>/dev/null; printf '%s' "${ID_LIKE:-}")"
+  fi
+  case " $id $like " in
+    *" arch "*|*" cachyos "*|*" manjaro "*|*" endeavouros "*|*" artix "*) echo "arch"; return 0 ;;
+    *" debian "*|*" ubuntu "*|*" linuxmint "*|*" pop "*|*" raspbian "*) echo "debian"; return 0 ;;
+    *" fedora "*|*" rocky "*|*" rhel "*|*" centos "*|*" almalinux "*|*" ol "*) echo "fedora"; return 0 ;;
+    *" suse "*|*" opensuse "*|*" sles "*) echo "suse"; return 0 ;;
+  esac
   if have pacman; then
     echo "arch"
   elif have apt-get; then
@@ -107,6 +127,8 @@ detect_distro() {
     echo "fedora"
   elif have zypper; then
     echo "suse"
+  elif have brew; then
+    echo "macos"
   else
     echo "unknown"
   fi
@@ -140,36 +162,224 @@ resolve_hardware() {
   run_hardware "${args[@]}"
 }
 
-install_sys_deps() {
-  local missing=()
-  have git || missing+=(git)
-  have python3 || missing+=(python3)
-  have ffmpeg || missing+=(ffmpeg)
-  have ffprobe || missing+=(ffmpeg)
-  if [[ ${#missing[@]} -eq 0 ]]; then
-    say "[ok] system dependencies present (git, python3, ffmpeg)"
-    return 0
-  fi
-  if [[ $DRY_RUN -eq 1 || $PLAN_ONLY -eq 1 ]]; then
-    say "[..] would install missing system dependencies: ${missing[*]}"
-    return 0
-  fi
-  say "[..] installing missing system dependencies: ${missing[*]}"
-  local distro
-  distro="$(detect_distro)"
+pkg_install_cmd() {
+  # Print the distro install command for the given packages (for logs and dry-run).
+  local distro="$1"; shift
+  local prefix=""
+  if [[ "$distro" != "macos" && $(id -u) -ne 0 ]]; then prefix="sudo "; fi
   case "$distro" in
-    arch) run_root pacman -Sy --noconfirm --needed git python ffmpeg ;;
+    arch) echo "${prefix}pacman -S --needed --noconfirm $*" ;;
+    debian) echo "${prefix}apt-get install -y $*" ;;
+    fedora) echo "${prefix}dnf install -y $*" ;;
+    suse) echo "${prefix}zypper --non-interactive install $*" ;;
+    macos) echo "brew install $*" ;;
+    *) echo "(no supported package manager) install $* manually" ;;
+  esac
+}
+
+pkg_install() {
+  local distro="$1"; shift
+  case "$distro" in
+    arch) run_root pacman -S --needed --noconfirm "$@" ;;
     debian)
       run_root apt-get update -qq
-      run_root apt-get install -y git python3 python3-venv ffmpeg
+      run_root apt-get install -y "$@"
       ;;
-    fedora) run_root dnf install -y git python3 ffmpeg ;;
-    suse) run_root zypper --non-interactive install git python3 ffmpeg ;;
+    fedora) run_root dnf install -y "$@" ;;
+    suse) run_root zypper --non-interactive install "$@" ;;
+    macos) brew install "$@" ;;
     *)
-      say "[!!] unsupported package manager; install git, python3, and ffmpeg manually"
+      say "[!!] unsupported package manager; install $* manually"
       return 1
       ;;
   esac
+}
+
+install_sys_deps() {
+  local distro missing=()
+  distro="$(detect_distro)"
+  have git || missing+=(git)
+  have curl || missing+=(curl)
+  have python3 || missing+=(python3)
+  if ! have ffmpeg || ! have ffprobe; then missing+=(ffmpeg); fi
+  if [[ ${#missing[@]} -eq 0 ]]; then
+    say "[ok] system dependencies present (git, curl, python3, ffmpeg)"
+    return 0
+  fi
+  local pkgs=("${missing[@]}")
+  if [[ "$distro" == "debian" ]]; then
+    local i
+    for i in "${!pkgs[@]}"; do
+      [[ "${pkgs[$i]}" == "python3" ]] && pkgs+=(python3-venv)
+    done
+  fi
+  if [[ $DRY_RUN -eq 1 || $PLAN_ONLY -eq 1 ]]; then
+    say "[..] would install missing system dependencies: ${missing[*]}"
+    say "[..] would run: $(pkg_install_cmd "$distro" "${pkgs[@]}")"
+    return 0
+  fi
+  say "[..] installing missing system dependencies: ${missing[*]}"
+  say "[..] running: $(pkg_install_cmd "$distro" "${pkgs[@]}")"
+  pkg_install "$distro" "${pkgs[@]}"
+}
+
+# ---------------------------------------------------------------------------
+# Python selection for the Opsis venv.
+# GPU profiles need Python 3.11 (preferred) or 3.12: PyTorch CUDA/ROCm wheels
+# and WanGP's taichi dependency have no wheels for Python 3.13+.
+# ---------------------------------------------------------------------------
+GPU_PROFILE=0
+PY_METHOD=""
+PY_SPEC=""
+PY_LABEL=""
+
+py_mm() {
+  "$1" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true
+}
+
+py_supported() {
+  # $1 = major.minor. GPU profiles accept 3.10-3.12; CPU accepts 3.10+.
+  local mm="$1" major minor
+  [[ "$mm" =~ ^[0-9]+\.[0-9]+$ ]] || return 1
+  major="${mm%%.*}"; minor="${mm#*.}"
+  [[ "$major" == "3" ]] || return 1
+  if [[ $GPU_PROFILE -eq 1 ]]; then
+    (( minor >= 10 && minor <= 12 ))
+  else
+    (( minor >= 10 ))
+  fi
+}
+
+uv_bin() {
+  if have uv; then command -v uv; return 0; fi
+  [[ -x "$HOME/.local/bin/uv" ]] && { echo "$HOME/.local/bin/uv"; return 0; }
+  [[ -x "$HOME/.cargo/bin/uv" ]] && { echo "$HOME/.cargo/bin/uv"; return 0; }
+  return 1
+}
+
+install_uv() {
+  local distro
+  distro="$(detect_distro)"
+  if [[ "$distro" == "arch" ]] && { [[ $(id -u) -eq 0 ]] || have sudo; }; then
+    say "[..] installing uv: $(pkg_install_cmd arch uv)"
+    pkg_install arch uv || true
+  elif [[ "$distro" == "macos" ]] && have brew; then
+    say "[..] installing uv: brew install uv"
+    brew install uv || true
+  fi
+  if uv_bin >/dev/null; then return 0; fi
+  if have curl; then
+    say "[..] installing uv with the official installer: curl -LsSf https://astral.sh/uv/install.sh | sh"
+    curl -LsSf https://astral.sh/uv/install.sh | sh || true
+  fi
+  uv_bin >/dev/null
+}
+
+plan_python() {
+  # Decide how to create the venv without installing anything.
+  PY_METHOD=""; PY_SPEC=""; PY_LABEL=""
+  if [[ -n "${OPSIS_PYTHON:-}" ]]; then
+    PY_METHOD="explicit"; PY_SPEC="$OPSIS_PYTHON"; PY_LABEL="OPSIS_PYTHON=$OPSIS_PYTHON"
+    return 0
+  fi
+  local cand mm
+  for cand in python3.11 python3.12; do
+    if have "$cand" && "$cand" -m venv --help >/dev/null 2>&1; then
+      PY_METHOD="venv"; PY_SPEC="$cand"; PY_LABEL="$cand -m venv"
+      return 0
+    fi
+  done
+  if uv_bin >/dev/null; then
+    PY_METHOD="uv"; PY_SPEC="$(uv_bin)"; PY_LABEL="uv venv --python 3.11 --seed"
+    return 0
+  fi
+  if have python3; then
+    mm="$(py_mm python3)"
+    if py_supported "$mm"; then
+      PY_METHOD="venv"; PY_SPEC="python3"; PY_LABEL="python3 ($mm) -m venv"
+      return 0
+    fi
+  fi
+  if [[ $GPU_PROFILE -eq 1 ]]; then
+    PY_METHOD="install-uv"; PY_LABEL="install uv, then uv venv --python 3.11 --seed"
+  elif have python3; then
+    PY_METHOD="venv"; PY_SPEC="python3"; PY_LABEL="python3 ($(py_mm python3)) -m venv"
+  else
+    PY_METHOD="install-uv"; PY_LABEL="install uv, then uv venv --python 3.11 --seed"
+  fi
+}
+
+create_venv() {
+  local target="$INSTALL_DIR/.venv" uv
+  plan_python
+  case "$PY_METHOD" in
+    explicit)
+      say "[..] creating venv with $PY_LABEL"
+      if have uv && [[ "$PY_SPEC" != */* ]] && ! have "$PY_SPEC"; then
+        uv venv --python "$PY_SPEC" --seed "$target"
+      else
+        "$PY_SPEC" -m venv "$target"
+      fi
+      ;;
+    venv)
+      say "[..] creating venv with $PY_LABEL"
+      "$PY_SPEC" -m venv "$target"
+      ;;
+    uv)
+      say "[..] creating venv with $PY_LABEL (downloads standalone CPython 3.11 if needed)"
+      "$PY_SPEC" venv --python 3.11 --seed "$target"
+      ;;
+    install-uv)
+      say "[..] no Python 3.11/3.12 and no uv found; installing uv to provide Python 3.11"
+      if ! install_uv; then
+        say "[!!] could not install uv. Install Python 3.11 or uv, or set OPSIS_PYTHON, then re-run ./bootstrap.sh"
+        return 1
+      fi
+      uv="$(uv_bin)"
+      say "[..] creating venv with uv venv --python 3.11 --seed"
+      "$uv" venv --python 3.11 --seed "$target"
+      ;;
+  esac
+}
+
+ensure_venv() {
+  local target="$INSTALL_DIR/.venv" mm
+  if [[ -x "$target/bin/python" ]]; then
+    mm="$(py_mm "$target/bin/python")"
+    if [[ $GPU_PROFILE -eq 1 ]] && ! py_supported "$mm"; then
+      say "[..] existing .venv uses Python ${mm:-unknown}; GPU profiles need Python 3.11 or 3.12 (PyTorch CUDA/ROCm and WanGP taichi have no wheels for 3.13+). Removing and recreating .venv."
+      rm -rf "$target"
+    elif [[ -n "${OPSIS_PYTHON:-}" ]] && [[ "$mm" != "$(py_mm "$OPSIS_PYTHON")" ]]; then
+      say "[..] existing .venv uses Python $mm but OPSIS_PYTHON=$OPSIS_PYTHON was requested. Recreating .venv."
+      rm -rf "$target"
+    else
+      say "[ok] using existing .venv (Python ${mm:-unknown})"
+      return 0
+    fi
+  elif [[ -d "$target" ]]; then
+    say "[..] .venv exists but has no working python; recreating it"
+    rm -rf "$target"
+  fi
+  create_venv || return 1
+  mm="$(py_mm "$target/bin/python")"
+  if [[ -z "$mm" ]]; then
+    say "[!!] venv creation failed at $target"
+    return 1
+  fi
+  if [[ $GPU_PROFILE -eq 1 ]] && ! py_supported "$mm"; then
+    say "[!!] .venv uses Python $mm, which has no PyTorch CUDA/ROCm or taichi wheels. Use Python 3.11 (OPSIS_PYTHON=python3.11) and re-run ./bootstrap.sh"
+    return 1
+  fi
+  say "[ok] .venv ready (Python $mm)"
+}
+
+pip_install() {
+  local uv
+  if uv="$(uv_bin)"; then
+    "$uv" pip install --python "$PY" "$@"
+  else
+    "$PY" -m pip install "$@"
+  fi
 }
 
 print_detection() {
@@ -239,11 +449,35 @@ if [[ $NO_SYS_DEPS -eq 0 ]]; then
   install_sys_deps || say "[!!] continuing despite system-dependency install issue"
 fi
 
+if [[ "${OPSIS_RESOLVED_INSTALL_TORCH}" == "1" || "${OPSIS_RESOLVED_INSTALL_WANGP}" == "1" ]]; then
+  GPU_PROFILE=1
+fi
+
 PIN_COMMIT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["engine"]["commit"])' "$REPO_DIR/pins.json")"
 WANGP_URL="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["engine"]["url"])' "$REPO_DIR/pins.json")"
 
 if [[ $DRY_RUN -eq 1 ]]; then
-  say "[..] would create venv at $INSTALL_DIR/.venv"
+  plan_python
+  existing=""
+  if [[ -x "$INSTALL_DIR/.venv/bin/python" ]]; then
+    existing="$(py_mm "$INSTALL_DIR/.venv/bin/python")"
+  fi
+  if [[ -n "$existing" ]]; then
+    if [[ $GPU_PROFILE -eq 1 ]] && ! py_supported "$existing"; then
+      say "[..] existing .venv uses Python $existing; would remove and recreate it with Python 3.11/3.12"
+      say "[..] would create venv at $INSTALL_DIR/.venv using: $PY_LABEL"
+    else
+      say "[..] would reuse existing .venv (Python $existing)"
+    fi
+  else
+    say "[..] would create venv at $INSTALL_DIR/.venv using: $PY_LABEL"
+  fi
+  if [[ "$PY_METHOD" == "install-uv" ]]; then
+    if [[ "$(detect_distro)" == "arch" ]]; then
+      say "[..] would first try: $(pkg_install_cmd arch uv)"
+    fi
+    say "[..] would otherwise install uv: curl -LsSf https://astral.sh/uv/install.sh | sh"
+  fi
   say "[..] would install opsis editable from $REPO_DIR"
   if [[ "${OPSIS_RESOLVED_INSTALL_TORCH}" == "1" ]]; then
     say "[..] would install PyTorch ($OPSIS_RESOLVED_TORCH) from $OPSIS_RESOLVED_TORCH_INDEX"
@@ -258,35 +492,36 @@ if [[ $DRY_RUN -eq 1 ]]; then
   if [[ $SKIP_MODELS -eq 1 || "${OPSIS_RESOLVED_PREFETCH}" != "1" ]]; then
     say "[..] would skip model prefetch"
   else
-    say "[..] would prefetch Apache 2.0 Wan 2.2 weights for profile $PROFILE via huggingface-cli"
+    say "[..] would prefetch Apache 2.0 Wan 2.2 weights for profile $PROFILE via hf (or huggingface-cli)"
   fi
-  say "[..] would write resolved profile, gpu_index, backend, and device_env to the Opsis config"
+  say "[..] would write resolved profile, gpu_index, backend, device_env, install_dir, and wangp_dir to the Opsis config"
   say "[..] would run opsis doctor --json"
   say "[ok] dry-run complete; no changes made"
   exit 0
 fi
 
 mkdir -p "$INSTALL_DIR"
-if [[ ! -d "$INSTALL_DIR/.venv" ]]; then
-  if have uv; then
-    uv venv "$INSTALL_DIR/.venv"
-  else
-    python3 -m venv "$INSTALL_DIR/.venv"
-  fi
+FAILURES=()
+if ! ensure_venv; then
+  say "[!!] could not prepare a supported Python environment; stopping"
+  exit 1
 fi
 PY="$INSTALL_DIR/.venv/bin/python"
-if have uv; then
-  uv pip install --python "$PY" -e "$REPO_DIR"
-else
-  "$PY" -m pip install -e "$REPO_DIR"
+if ! "$PY" -m pip --version >/dev/null 2>&1; then
+  "$PY" -m ensurepip --upgrade >/dev/null 2>&1 || true
 fi
+pip_install -e "$REPO_DIR"
 
 if [[ "${OPSIS_RESOLVED_INSTALL_TORCH}" == "1" && -n "${OPSIS_RESOLVED_TORCH_INDEX}" ]]; then
   say "[..] installing PyTorch ($OPSIS_RESOLVED_TORCH) from $OPSIS_RESOLVED_TORCH_INDEX"
-  if have uv; then
-    uv pip install --python "$PY" torch torchvision torchaudio --index-url "$OPSIS_RESOLVED_TORCH_INDEX" || say "[!!] PyTorch install failed; retry with the $OPSIS_RESOLVED_TORCH wheel index"
+  if ! pip_install torch torchvision torchaudio --index-url "$OPSIS_RESOLVED_TORCH_INDEX"; then
+    say "[!!] PyTorch install failed from $OPSIS_RESOLVED_TORCH_INDEX (venv Python $(py_mm "$PY"))"
+    FAILURES+=("PyTorch")
+  elif ! "$PY" -c 'import torch' >/dev/null 2>&1; then
+    say "[!!] PyTorch installed but 'import torch' fails in the Opsis venv"
+    FAILURES+=("PyTorch import")
   else
-    "$PY" -m pip install torch torchvision torchaudio --index-url "$OPSIS_RESOLVED_TORCH_INDEX" || say "[!!] PyTorch install failed; retry with the $OPSIS_RESOLVED_TORCH wheel index"
+    say "[ok] PyTorch installed: $("$PY" -c 'import torch; print(torch.__version__)' 2>/dev/null)"
   fi
 else
   say "[ok] skipped CUDA/ROCm PyTorch wheels for profile $PROFILE"
@@ -304,30 +539,39 @@ if [[ "${OPSIS_RESOLVED_INSTALL_WANGP}" == "1" ]]; then
 
   if [[ -f "$INSTALL_DIR/engines/Wan2GP/requirements.txt" ]]; then
     say "[..] installing WanGP requirements into the Opsis venv ..."
-    if have uv; then
-      uv pip install --python "$PY" -r "$INSTALL_DIR/engines/Wan2GP/requirements.txt" || say "[!!] WanGP requirements install failed; retry after checking the PyTorch wheel index"
+    if ! pip_install -r "$INSTALL_DIR/engines/Wan2GP/requirements.txt"; then
+      say "[!!] WanGP requirements install failed (venv Python $(py_mm "$PY")); retry after checking the PyTorch wheel index"
+      FAILURES+=("WanGP requirements")
     else
-      "$PY" -m pip install -r "$INSTALL_DIR/engines/Wan2GP/requirements.txt" || say "[!!] WanGP requirements install failed; retry after checking the PyTorch wheel index"
+      say "[ok] WanGP requirements installed"
     fi
+  else
+    say "[!!] WanGP requirements.txt missing in $INSTALL_DIR/engines/Wan2GP"
+    FAILURES+=("WanGP checkout")
   fi
 else
   say "[ok] skipped WanGP for profile $PROFILE"
 fi
 
 if [[ $SKIP_MODELS -eq 0 && "${OPSIS_RESOLVED_PREFETCH}" == "1" ]]; then
-  if ! have huggingface-cli && [[ ! -x "$INSTALL_DIR/.venv/bin/huggingface-cli" ]]; then
-    if have uv; then
-      uv pip install --python "$PY" "huggingface_hub[cli]" || true
-    else
-      "$PY" -m pip install "huggingface_hub[cli]" || true
-    fi
-  fi
-  HF="$INSTALL_DIR/.venv/bin/huggingface-cli"
-  if [[ ! -x "$HF" ]]; then
-    HF="$(command -v huggingface-cli || true)"
+  find_hf_cli() {
+    local cand
+    for cand in "$INSTALL_DIR/.venv/bin/hf" "$INSTALL_DIR/.venv/bin/huggingface-cli"; do
+      [[ -x "$cand" ]] && { echo "$cand"; return 0; }
+    done
+    for cand in hf huggingface-cli; do
+      if have "$cand"; then command -v "$cand"; return 0; fi
+    done
+    return 1
+  }
+  HF="$(find_hf_cli || true)"
+  if [[ -z "$HF" ]]; then
+    # huggingface_hub 1.x/2.x ships the `hf` command; the old [cli] extra is gone.
+    pip_install huggingface_hub || true
+    HF="$(find_hf_cli || true)"
   fi
   if [[ -z "${HF}" ]]; then
-    say "[!!] huggingface-cli not available; skip model prefetch or install huggingface_hub"
+    say "[!!] neither hf nor huggingface-cli is available; skip model prefetch or install huggingface_hub"
   else
     mkdir -p "$INSTALL_DIR/models"
     mapfile -t MODEL_REPOS < <(python3 -c '
@@ -361,7 +605,30 @@ else
   say "[ok] skipped model prefetch"
 fi
 
-say "[ok] wrote resolved hardware selection to the Opsis config"
+INSTALL_ABS="$(cd "$INSTALL_DIR" && pwd)"
+if "$PY" - "$INSTALL_ABS" <<'PYEOF'
+import json, sys
+from pathlib import Path
+from opsis.hardware import config_path
+
+install = Path(sys.argv[1])
+target = config_path()
+target.parent.mkdir(parents=True, exist_ok=True)
+try:
+    doc = json.loads(target.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict):
+        doc = {}
+except (OSError, json.JSONDecodeError):
+    doc = {"schema": "opsis-config/1"}
+doc["install_dir"] = str(install)
+doc["wangp_dir"] = str(install / "engines" / "Wan2GP")
+target.write_text(json.dumps(doc, indent=2) + chr(10), encoding="utf-8")
+PYEOF
+then
+  say "[ok] wrote resolved hardware selection, install_dir, and wangp_dir to the Opsis config"
+else
+  say "[!!] could not record install_dir in the Opsis config"
+fi
 
 mkdir -p "${HOME}/.local/bin"
 ln -sf "$INSTALL_DIR/.venv/bin/opsis" "${HOME}/.local/bin/opsis"
@@ -370,4 +637,10 @@ say "[ok] linked opsis into the user local bin directory"
 say ""
 say "Environment check:"
 "$INSTALL_DIR/.venv/bin/opsis" doctor --json || true
+if [[ ${#FAILURES[@]} -gt 0 ]]; then
+  say ""
+  say "[!!] Opsis is NOT ready. Failed: ${FAILURES[*]}"
+  say "[!!] Fix the errors above and re-run ./bootstrap.sh"
+  exit 1
+fi
 say "Ready. Run: opsis doctor && opsis storyboard --help"
