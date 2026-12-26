@@ -105,6 +105,10 @@ def _adjust_failed_shot(shot: dict[str, Any], attempt: int, codes: list[str]) ->
         updated["guidance_scale"] = max(1.0, float(updated.get("guidance_scale") or 5.0) - 0.5)
         if "steady lighting" not in motion:
             motion = (motion + " Steady lighting.").strip()
+    if "composed_prompt" in updated and motion != str(shot.get("motion_prompt") or ""):
+        added = motion[len(str(shot.get("motion_prompt") or "")):].strip()
+        if added and added not in updated["composed_prompt"]:
+            updated["composed_prompt"] = updated["composed_prompt"].rstrip() + " " + added
     updated["motion_prompt"] = motion
     return updated
 
@@ -126,9 +130,20 @@ def produce(
     gpu: str | int | None = None,
     test_count: int | None = None,
     shot_ids: str | list[str] | None = None,
+    persona: str | None = None,
+    look: str | None = None,
+    burn_lyrics: bool = False,
 ) -> tuple[dict[str, Any], int]:
+    from opsis.storyboard import prepare_board
+
     board_path = Path(storyboard_path)
     board = validate_storyboard(load_json(board_path))
+    board, persona_report = prepare_board(
+        board,
+        storyboard_dir=board_path.resolve().parent,
+        persona=persona,
+        look=look,
+    )
     selected_shots, preview = select_preview_shots(board, test_count=test_count, shot_ids=shot_ids)
     render_board = copy.deepcopy(board)
     render_board["shots"] = selected_shots
@@ -140,6 +155,11 @@ def produce(
     except HardwareError:
         raise
     engine = backend or get_backend(backend_name, env=apply_device_env(selection))
+    if isinstance(engine, WanGPCliBackend):
+        engine.work_dir = out
+        if engine.audio_fallback is None:
+            engine.audio_fallback = audio
+    attachment_log: dict[str, dict[str, Any]] = {}
     if isinstance(engine, WanGPCliBackend) and engine.env is None:
         engine.env = apply_device_env(selection)
     strict_handoff = bool(selection.get("strict_ollama_handoff"))
@@ -158,7 +178,13 @@ def produce(
                 if strict_handoff and unload_ollama:
                     unload_ollama_models(base_url=ollama_url)
                 clip = shots_dir / f"{shot['id']}-a{attempt}.mp4"
+                if not isinstance(engine, WanGPCliBackend):
+                    from opsis.backends import attach_shot_media
+
+                    attach_shot_media(shot, board, out, audio_fallback=audio)
                 rendered = engine.render_shot(shot, clip, attempt, board)
+                if shot.get("_attachment_notes"):
+                    attachment_log[shot["id"]] = dict(shot["_attachment_notes"])
                 if not rendered.ok or not clip.exists():
                     qa = {
                         "ok": False,
@@ -210,6 +236,7 @@ def produce(
     exit_code = 0
     final_path = out / "final.mp4"
     outputs: dict[str, dict[str, Any]] = {}
+    lyrics_report: dict[str, Any] | None = None
 
     if failed_shots and not allow_best_effort:
         status = "failed"
@@ -237,9 +264,11 @@ def produce(
             manifest_path=out / "manifest.json",
             backend=engine.name,
             status=status,
+            burn_lyrics=burn_lyrics,
         )
         shipped = status == "passed" or (status == "best_effort")
         outputs = assembled.get("outputs") or {}
+        lyrics_report = assembled.get("lyrics")
     elif not failed_shots:
         status = "passed"
 
@@ -262,6 +291,10 @@ def produce(
                 "strict_before_each_render": strict_handoff,
             },
             "preview": preview,
+            "personas": persona_report,
+            "attachments": attachment_log,
+            "burn_lyrics": bool(burn_lyrics),
+            "lyrics": lyrics_report or {"requested": bool(burn_lyrics), "burned": False},
             "hardware_selection": {
                 "profile": selection.get("profile"),
                 "gpu_index": selection.get("gpu_index"),

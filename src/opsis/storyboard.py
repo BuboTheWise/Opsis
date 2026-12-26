@@ -334,3 +334,244 @@ def build_storyboard(
         "shots": shots,
     }
     return validate_storyboard(board)
+
+
+# ---------------------------------------------------------------------------
+# Persona, look, acting-beat, and negative-prompt composition
+# ---------------------------------------------------------------------------
+
+_CLOSE_RE = re.compile(r"\b(close[- ]?up|closeup|extreme close|tight close|macro)\b", re.IGNORECASE)
+_WIDE_RE = re.compile(r"\b(wide|full[- ]length|aerial|establishing|long shot)\b", re.IGNORECASE)
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", text or "").strip().lower().rstrip(".")
+
+
+def _contains(haystack: str, needle: str) -> bool:
+    n = _norm(needle)
+    return bool(n) and n in _norm(haystack)
+
+
+def _join_unique(parts: list[str], sep: str = ". ") -> str:
+    out: list[str] = []
+    for part in parts:
+        text = (part or "").strip()
+        if not text:
+            continue
+        if any(_contains(existing, text) for existing in out):
+            continue
+        out = [existing for existing in out if not _contains(text, existing)]
+        out.append(text)
+    cleaned = [p.rstrip(" .,;") for p in out]
+    return sep.join(cleaned)
+
+
+def beats_text(beats: Any) -> str:
+    if beats is None:
+        return ""
+    if isinstance(beats, str):
+        return beats.strip()
+    if isinstance(beats, list):
+        return "; ".join(str(b).strip().rstrip(".") for b in beats if str(b).strip())
+    return ""
+
+
+def split_negative(text: Any) -> list[str]:
+    if not isinstance(text, str):
+        return []
+    return [part.strip() for part in text.split(",") if part.strip()]
+
+
+def merge_negative(*texts: Any) -> str:
+    seen: set[str] = set()
+    out: list[str] = []
+    for text in texts:
+        items = text if isinstance(text, list) else split_negative(text)
+        for item in items:
+            key = _norm(str(item))
+            if key and key not in seen:
+                seen.add(key)
+                out.append(str(item).strip())
+    return ", ".join(out)
+
+
+def _custom_looks(board: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    from opsis.personas import normalize_looks
+
+    return normalize_looks(board.get("custom_looks"))
+
+
+def shot_persona_name(shot: dict[str, Any], board: dict[str, Any], cli_persona: str | None) -> str | None:
+    """Per-shot persona (null opts out) wins over CLI, which wins over the storyboard default."""
+    if "persona" in shot:
+        value = shot.get("persona")
+        return value if isinstance(value, str) and value.strip() else None
+    if cli_persona:
+        return cli_persona
+    value = board.get("persona")
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def resolve_look(
+    shot: dict[str, Any],
+    board: dict[str, Any],
+    persona: dict[str, Any] | None,
+    cli_look: str | None,
+) -> tuple[str | None, str, str | None]:
+    """Return (look name, wardrobe text, warning).
+
+    Priority: shot wardrobe text > shot look > CLI --look > storyboard look >
+    storyboard wardrobe > persona default_look. Custom looks in the storyboard
+    override persona looks with the same name.
+    """
+    from opsis.personas import slugify
+
+    looks: dict[str, dict[str, Any]] = {}
+    if persona:
+        looks.update(persona.get("looks") or {})
+    looks.update(_custom_looks(board))
+
+    if isinstance(shot.get("wardrobe"), str) and shot["wardrobe"].strip():
+        return shot.get("look"), shot["wardrobe"].strip(), None
+    name = None
+    for candidate in (shot.get("look"), cli_look, board.get("look")):
+        if isinstance(candidate, str) and candidate.strip():
+            name = candidate.strip()
+            break
+    if name is None and isinstance(board.get("wardrobe"), str) and board["wardrobe"].strip():
+        return None, board["wardrobe"].strip(), None
+    if name is None and persona and isinstance(persona.get("default_look"), str):
+        name = persona["default_look"]
+    if name is None:
+        return None, "", None
+    key = slugify(name)
+    look = looks.get(key)
+    if look is None:
+        # An unknown look name is used as literal wardrobe text if it has spaces.
+        if " " in name:
+            return None, name, None
+        return name, "", f"look '{name}' is not defined in the persona or custom_looks"
+    text = str(look.get("description") or "").strip()
+    accessories = look.get("accessories")
+    if isinstance(accessories, list) and accessories:
+        text = _join_unique([text, ", ".join(str(a) for a in accessories)], sep=", ")
+    elif isinstance(accessories, str) and accessories.strip():
+        text = _join_unique([text, accessories], sep=", ")
+    return key, text, None
+
+
+def identity_for_shot(persona: dict[str, Any], shot: dict[str, Any]) -> str:
+    full = str(persona.get("identity_full") or "").strip()
+    short = str(persona.get("identity_short") or "").strip() or full
+    prompt = str(shot.get("keyframe_prompt") or "")
+    if shot.get("mode") == "s2v" or shot.get("lip_sync"):
+        return full
+    if _WIDE_RE.search(prompt) and not _CLOSE_RE.search(prompt.split(",")[0]):
+        return short
+    if _CLOSE_RE.search(prompt):
+        return full
+    return full
+
+
+def compose_prompt(identity: str, wardrobe: str, shot_prompt: str, beats: str, persona_name: str | None = None) -> str:
+    """[identity] + [look/wardrobe] + [shot prompt] + [acting beats], without duplicating text."""
+    base = (shot_prompt or "").strip()
+    prefix: list[str] = []
+    if identity and not _contains(base, identity):
+        label = (persona_name or "").strip()
+        if label and not label.startswith(("/", ".")) and "/" not in label:
+            prefix.append(f"{label[:1].upper() + label[1:]}, {identity}" if not _contains(identity, label) else identity)
+        else:
+            prefix.append(identity)
+    if wardrobe and not _contains(base, wardrobe):
+        prefix.append("wearing " + wardrobe if not _norm(wardrobe).startswith("wearing") else wardrobe)
+    pieces = []
+    if prefix:
+        pieces.append(", ".join(p.rstrip(" .,;") for p in prefix))
+    if base:
+        pieces.append(base)
+    text = ". ".join(p.rstrip(" .,;") for p in pieces if p)
+    if beats and not _contains(text, beats):
+        text = (text.rstrip(" .,;") + ". Acting: " + beats.rstrip(" .,;")).lstrip(". ")
+    return text + ("." if text and not text.endswith((".", "!", "?")) else "")
+
+
+def prepare_board(
+    board: dict[str, Any],
+    *,
+    storyboard_dir: str | Path,
+    persona: str | None = None,
+    look: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return a copy of the board whose shots carry composed prompts and attachments.
+
+    Adds to each shot: composed_prompt, composed_keyframe_prompt,
+    composed_negative_prompt, and _opsis (resolution notes). The original
+    prompt fields are left untouched so QA retries can still edit motion_prompt.
+    """
+    import copy
+
+    from opsis.personas import PersonaError, reference_image_path, resolve_persona
+
+    out = copy.deepcopy(board)
+    base = Path(storyboard_dir)
+    cache: dict[str, dict[str, Any] | None] = {}
+    warnings: list[str] = []
+    notes: dict[str, Any] = {}
+
+    def load(name: str) -> dict[str, Any] | None:
+        if name not in cache:
+            try:
+                cache[name] = resolve_persona(name, storyboard_dir=base)
+            except PersonaError as exc:
+                cache[name] = None
+                warnings.append(str(exc))
+        return cache[name]
+
+    for shot in out["shots"]:
+        pname = shot_persona_name(shot, out, persona)
+        pdoc = load(pname) if pname else None
+        opted_out = "persona" in shot and not pname
+        if opted_out and not (shot.get("look") or shot.get("wardrobe")):
+            look_name, wardrobe, warn = None, "", None
+        else:
+            # Works with or without a loaded persona: custom_looks live in the storyboard.
+            look_name, wardrobe, warn = resolve_look(shot, out, pdoc, look)
+        if warn:
+            warnings.append(f"{shot['id']}: {warn}")
+        identity = identity_for_shot(pdoc, shot) if pdoc else ""
+        beats = beats_text(shot.get("acting_beats"))
+        display = (pdoc.get("name") if pdoc else None) or (pname if pname and "/" not in pname else None)
+        motion = str(shot.get("motion_prompt") or shot.get("keyframe_prompt") or "")
+        keyframe_prompt = str(shot.get("keyframe_prompt") or motion)
+        if pdoc or wardrobe or beats:
+            shot["composed_prompt"] = compose_prompt(identity, wardrobe, motion, beats, display)
+            shot["composed_keyframe_prompt"] = compose_prompt(identity, wardrobe, keyframe_prompt, "", display)
+        negative = merge_negative(
+            out.get("negative_prompt") or out.get("negative_prompt_default"),
+            shot.get("negative_prompt"),
+            (pdoc or {}).get("never_list") if pdoc else None,
+        )
+        if negative:
+            shot["composed_negative_prompt"] = negative
+        face = reference_image_path(pdoc, "face_sheet") if pdoc else None
+        shot["_opsis"] = {
+            "persona": (pdoc.get("id") if pdoc else None),
+            "persona_requested": pname,
+            "persona_found": bool(pdoc) if pname else None,
+            "look": look_name,
+            "wardrobe": wardrobe or None,
+            "acting_beats": beats or None,
+            "face_sheet": str(face) if face else None,
+            "storyboard_dir": str(base.resolve()),
+        }
+    for name, doc in cache.items():
+        notes[name] = {"found": doc is not None, "location": (doc or {}).get("_location")}
+    report = {
+        "personas": notes,
+        "cli_persona": persona,
+        "cli_look": look,
+        "warnings": sorted(set(warnings)),
+    }
+    return out, report

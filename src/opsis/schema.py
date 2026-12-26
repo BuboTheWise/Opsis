@@ -93,6 +93,31 @@ def validate_storyboard(doc: Any) -> dict[str, Any]:
         for key in ("keyframe_prompt", "motion_prompt"):
             if key in shot and not isinstance(shot[key], str):
                 errors.append(f"shot {sid or i} {key} must be a string")
+        label = sid or i
+        if "persona" in shot and shot["persona"] is not None and not isinstance(shot["persona"], str):
+            errors.append(f"shot {label} persona must be a string or null")
+        for key in ("look", "wardrobe", "keyframe", "keyframe_image", "negative_prompt", "lyric"):
+            if key in shot and shot[key] is not None and not isinstance(shot[key], str):
+                errors.append(f"shot {label} {key} must be a string")
+        beats = shot.get("acting_beats")
+        if beats is not None and not (
+            isinstance(beats, str) or (isinstance(beats, list) and all(isinstance(b, str) for b in beats))
+        ):
+            errors.append(f"shot {label} acting_beats must be a string or a list of strings")
+    for key in ("persona", "look", "wardrobe", "vocal_stem", "negative_prompt", "negative_prompt_default"):
+        if key in doc and doc[key] is not None and not isinstance(doc[key], str):
+            errors.append(f"{key} must be a string")
+    custom = doc.get("custom_looks")
+    if custom is not None:
+        if not isinstance(custom, dict):
+            errors.append("custom_looks must be an object of look name to description")
+        else:
+            for name, value in custom.items():
+                if isinstance(value, str):
+                    continue
+                if isinstance(value, dict) and isinstance(value.get("description"), str):
+                    continue
+                errors.append(f"custom_looks.{name} must be a string or an object with a description")
     if errors:
         raise SchemaError(errors)
     return doc

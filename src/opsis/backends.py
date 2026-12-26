@@ -115,8 +115,8 @@ def wangp_settings_for_shot(shot: dict[str, Any], board: dict[str, Any]) -> dict
         "wan2.2-i2v-a14b": "i2v_2_2",
         "wan2.2-s2v-14b": "s2v_2_2",
     }.get(str(model), "i2v_2_2")
-    prompt = shot.get("motion_prompt") or shot.get("keyframe_prompt") or ""
-    return {
+    prompt = shot.get("composed_prompt") or shot.get("motion_prompt") or shot.get("keyframe_prompt") or ""
+    settings: dict[str, Any] = {
         "model_type": model_type,
         "prompt": prompt,
         "resolution": f"{int(board.get('width') or 832)}x{int(board.get('height') or 480)}",
@@ -126,6 +126,144 @@ def wangp_settings_for_shot(shot: dict[str, Any], board: dict[str, Any]) -> dict
         "force_fps": str(fps),
         "batch_size": 1,
     }
+    negative = shot.get("composed_negative_prompt") or shot.get("negative_prompt") or board.get("negative_prompt") or board.get("negative_prompt_default")
+    if isinstance(negative, str) and negative.strip():
+        settings["negative_prompt"] = negative.strip()
+    attachments = shot.get("_attachments") or {}
+    image_start = attachments.get("image_start")
+    if image_start:
+        settings["image_start"] = str(image_start)
+        settings["image_prompt_type"] = "S"
+    audio_guide = attachments.get("audio_guide")
+    if audio_guide:
+        settings["audio_guide"] = str(audio_guide)
+        settings["audio_prompt_type"] = "A"
+    return settings
+
+
+def _resolve_media(value: Any, bases: list[Path]) -> Path | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    path = Path(value).expanduser()
+    if path.is_absolute():
+        return path if path.is_file() else None
+    for base in bases:
+        candidate = base / path
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
+def _media_bases(shot: dict[str, Any], board: dict[str, Any]) -> list[Path]:
+    bases: list[Path] = []
+    story_dir = (shot.get("_opsis") or {}).get("storyboard_dir")
+    if story_dir:
+        here = Path(story_dir)
+        bases.append(here)
+        bases.extend(here.parents)
+    bases.append(Path.cwd())
+    return bases
+
+
+def is_lipsync_shot(shot: dict[str, Any]) -> bool:
+    return shot.get("mode") == "s2v" or bool(shot.get("lip_sync"))
+
+
+def slice_audio(src: Path, start_s: float, end_s: float, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    duration = max(0.05, float(end_s) - float(start_s))
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-ss", f"{float(start_s):.3f}",
+        "-t", f"{duration:.3f}",
+        "-i", str(src),
+        "-vn", "-ac", "1", "-ar", "16000",
+        "-c:a", "pcm_s16le",
+        "-map_metadata", "-1",
+        str(dest),
+    ]
+    proc = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=300)
+    if proc.returncode != 0 or not dest.exists():
+        raise RuntimeError(proc.stderr.strip() or "ffmpeg failed to slice audio")
+    return dest
+
+
+def attach_shot_media(
+    shot: dict[str, Any],
+    board: dict[str, Any],
+    work_dir: Path,
+    *,
+    audio_fallback: str | Path | None = None,
+) -> dict[str, Any]:
+    """Resolve image_start and (for lip-sync shots) a sliced audio_guide for one shot.
+
+    image_start priority: shot keyframe / keyframe_image if the file exists,
+    otherwise the persona face sheet. Lip-sync audio priority: shot
+    audio_slice.path, storyboard vocal_stem, then the audio master.
+    Returns notes describing what was attached.
+    """
+    bases = _media_bases(shot, board)
+    notes: dict[str, Any] = {"image_start": None, "image_start_source": None, "audio_guide": None, "audio_guide_source": None}
+    warnings: list[str] = []
+
+    image = None
+    for key in ("keyframe", "keyframe_image"):
+        found = _resolve_media(shot.get(key), bases)
+        if found is not None:
+            image = found
+            notes["image_start_source"] = f"shot {key}"
+            break
+        if shot.get(key):
+            warnings.append(f"{key} not found on disk: {Path(str(shot.get(key))).name}")
+    info = shot.get("_opsis") or {}
+    persona_active = bool(info.get("persona"))
+    if image is None and persona_active and info.get("face_sheet"):
+        face = Path(info["face_sheet"])
+        if face.is_file():
+            image = face.resolve()
+            notes["image_start_source"] = "persona face_sheet"
+    if image is not None:
+        notes["image_start"] = str(image)
+
+    if is_lipsync_shot(shot):
+        source = None
+        label = None
+        slice_info = shot.get("audio_slice")
+        if isinstance(slice_info, dict):
+            source = _resolve_media(slice_info.get("path"), bases)
+            if source is not None:
+                label = "shot audio_slice"
+        if source is None:
+            source = _resolve_media(board.get("vocal_stem"), bases)
+            if source is not None:
+                label = "storyboard vocal_stem"
+            elif board.get("vocal_stem"):
+                warnings.append(f"vocal_stem not found, falling back to the audio master: {Path(str(board.get('vocal_stem'))).name}")
+        if source is None and audio_fallback is not None:
+            candidate = Path(audio_fallback)
+            if candidate.is_file():
+                source = candidate.resolve()
+                label = "audio master"
+        if source is None:
+            source = _resolve_media(board.get("audio"), bases)
+            if source is not None:
+                label = "storyboard audio master"
+        if source is not None:
+            dest = work_dir / "audio-slices" / f"{shot['id']}.wav"
+            try:
+                slice_audio(source, float(shot["start_s"]), float(shot["end_s"]), dest)
+                notes["audio_guide"] = str(dest.resolve())
+                notes["audio_guide_source"] = label
+                notes["audio_guide_window_s"] = [float(shot["start_s"]), float(shot["end_s"])]
+            except RuntimeError as exc:
+                warnings.append(f"audio slice failed: {exc}")
+        else:
+            warnings.append("lip-sync shot has no vocal stem or audio master to slice")
+    if warnings:
+        notes["warnings"] = warnings
+    shot["_attachments"] = {k: v for k, v in notes.items() if k in ("image_start", "audio_guide") and v}
+    shot["_attachment_notes"] = notes
+    return notes
 
 
 class WanGPCliBackend(VideoBackend):
@@ -138,13 +276,24 @@ class WanGPCliBackend(VideoBackend):
         wangp_dir: str | Path | None = None,
         python_exe: str | None = None,
         env: dict[str, str] | None = None,
+        work_dir: str | Path | None = None,
+        audio_fallback: str | Path | None = None,
     ) -> None:
         self.wangp_dir = Path(wangp_dir or os.environ.get("OPSIS_WANGP_DIR") or "engines/Wan2GP")
         self.python_exe = python_exe or os.environ.get("OPSIS_WANGP_PYTHON") or "python3"
         self.env = env
+        self.work_dir = Path(work_dir) if work_dir else None
+        self.audio_fallback = audio_fallback
 
     def export_queue(self, shot: dict[str, Any], board: dict[str, Any], queue_path: Path) -> Path:
+        work = self.work_dir or queue_path.parent
+        queue_path.parent.mkdir(parents=True, exist_ok=True)
+        attach_shot_media(shot, board, Path(work), audio_fallback=self.audio_fallback)
         settings = wangp_settings_for_shot(shot, board)
+        notes_path = queue_path.with_name(queue_path.name.split(".")[0] + ".opsis-attachments.json")
+        from opsis.provenance import redact_text
+
+        notes_path.write_text(redact_text(json.dumps(shot.get("_attachment_notes") or {}, indent=2)) + "\n", encoding="utf-8")
         queue_path.parent.mkdir(parents=True, exist_ok=True)
         if queue_path.suffix == ".zip":
             with zipfile.ZipFile(queue_path, "w") as zf:

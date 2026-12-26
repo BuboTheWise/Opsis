@@ -105,6 +105,70 @@ opsis produce shots.json --out-dir runs/preview --backend wangp-cli --shots 001,
 
 When audio assembly runs for a preview, the soundtrack is cut to the selected shots. Contiguous shots, including `--test`, use one span from the first selected start to the last selected end. Non-contiguous `--shots` are sliced per shot and concatenated. The result is a playable mini-preview MP4 with synced audio.
 
+## Personas and looks
+
+A persona is an offline bundle: `persona.json` (schema `opsis-persona/1`) plus reference images. It holds the immutable identity text, a shorter identity for wide shots, a never-list, reference images, and named wardrobe looks. Opsis is persona-agnostic; any persona uses the same format.
+
+```bash
+opsis persona pull claudia          # fetch the public Claudia canon and face sheet once, into the offline cache
+opsis persona pull claudia --force  # re-download
+opsis persona import ./my-persona --id nova
+opsis persona list
+opsis persona show claudia --json
+```
+
+The cache lives in `$OPSIS_CACHE_DIR/personas/`, else `$XDG_CACHE_HOME/opsis/personas/`, else `~/.cache/opsis/personas/`. A persona is found in this order: an explicit path passed to `--persona`, then `personas/<id>/persona.json` beside the storyboard or the project, then the cache. After the first pull, renders work offline.
+
+Storyboards can set defaults and per-shot overrides (all optional, so older `opsis-storyboard/1` files still validate):
+
+```json
+{
+  "persona": "claudia",
+  "look": "obsidian-trench",
+  "vocal_stem": "audio-slices/vocals.wav",
+  "custom_looks": {
+    "obsidian-trench": "a floor-length matte-black trench coat over a charcoal mock-neck knit",
+    "noir-vinyl": "a glossy black high-collar vinyl bodysuit and cropped moto-trench"
+  },
+  "shots": [
+    {"id": "shot-001", "persona": null},
+    {"id": "shot-010", "look": "noir-vinyl", "acting_beats": ["locked gaze into the lens", "slight head tilt"]},
+    {"id": "shot-011", "wardrobe": "the same coat with the collar turned up"}
+  ]
+}
+```
+
+- `"persona": null` on a shot leaves the persona, its look, and its face sheet off that shot (use it for B-roll).
+- Look priority: shot `wardrobe` text, then shot `look`, then `--look`, then the storyboard `look`, then the persona `default_look`. `custom_looks` in the storyboard override persona looks with the same name.
+- The render prompt is built as identity + look + shot prompt + acting beats, without repeating text the shot already contains. Close-ups and lip-sync shots use the full identity; wide shots use the short one.
+- The negative prompt merges the storyboard negative prompt, the shot negative prompt, and the persona never-list.
+
+```bash
+opsis produce shots.json --backend wangp-cli --persona claudia --look obsidian-trench --test --out-dir runs/preview --json
+```
+
+### WanGP pass-through
+
+Each exported `shot-NNN-aK.wangp.json` queue item now carries:
+
+- `prompt`: the composed prompt (identity, look, motion, acting beats).
+- `negative_prompt`: the merged negative prompt.
+- `image_start` (with `image_prompt_type: "S"`): the shot `keyframe` or `keyframe_image` if that file exists, otherwise the persona face sheet. Paths are absolute, because WanGP resolves relative media paths against its own folder.
+- `audio_guide` (with `audio_prompt_type: "A"`) for `s2v` lip-sync shots: the vocal stem (storyboard `vocal_stem`, or the `--audio` master if the stem is missing) sliced from `start_s` to `end_s` into `<out-dir>/audio-slices/shot-NNN.wav`.
+
+A sidecar `shot-NNN-aK.opsis-attachments.json` records which image and audio were attached and why. The produce `manifest.json` records the same under `attachments`, plus persona resolution under `personas`.
+
+## Lyric subtitles
+
+Subtitles are off by default, and exports stay metadata-stripped.
+
+```bash
+opsis produce shots.json --backend wangp-cli --audio master.mp3 --burn-lyrics --out-dir runs/final --json
+opsis assemble --storyboard shots.json --clips-dir runs/final/shots --audio master.mp3 --out final.mp4 --burn-lyrics
+```
+
+`--burn-lyrics` writes `lyrics.srt` from each shot's `lyric` (or `lyric_cue`) on the assembled timeline and burns it in with the ffmpeg `subtitles` filter. Parenthetical cues such as `(instrumental break)` are skipped. If ffmpeg lacks libass, the video is exported without subtitles and the manifest `lyrics.reason` says why.
+
 ## CLI
 
 | Verb | What it does |
@@ -114,8 +178,9 @@ When audio assembly runs for a preview, the soundtrack is cut to the selected sh
 | `opsis bootstrap` | Calls `bootstrap.sh` |
 | `opsis storyboard` | Builds `opsis-storyboard/1` `shots.json` from a Melos manifest and/or audio |
 | `opsis qa` | Checks one clip for black frames, frozen motion, flicker, duration, size, and fps |
-| `opsis produce` | Closed-loop render, QA, retry, and assemble. Accepts `--profile`, `--gpu`, `--test [N]`, and `--shots` |
-| `opsis assemble` | Trims to the shot windows, concatenates, muxes audio, strips metadata |
+| `opsis produce` | Closed-loop render, QA, retry, and assemble. Accepts `--profile`, `--gpu`, `--test [N]`, `--shots`, `--persona`, `--look`, and `--burn-lyrics` |
+| `opsis persona` | `pull`, `import`, `list`, and `show` offline persona bundles |
+| `opsis assemble` | Trims to the shot windows, concatenates, muxes audio, strips metadata. `--burn-lyrics` burns lyric subtitles |
 
 Every verb accepts `--json`.
 

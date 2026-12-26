@@ -47,6 +47,17 @@ Before a full-song render, check a few shots:
 
 `--test` and `--shots` are mutually exclusive. An unknown shot ID is an error. If audio is assembled, it is trimmed to the selected shots: one span for contiguous shots, and concatenated per-shot slices when `--shots` skips shots. The preview MP4 should be playable and in sync.
 
+## Personas, looks, and acting beats
+
+1. Pull a persona once (needs network only this once): `opsis persona pull claudia`. Check it with `opsis persona show claudia --json`.
+2. Render with the persona: `opsis produce shots.json --backend wangp-cli --persona claudia --out-dir runs/preview --test --json`.
+3. Change the default wardrobe with `--look <name>`. A shot's own `look` or `wardrobe` still wins, so a hero sequence keeps its outfit.
+4. `"persona": null` on a shot means the persona is not in that shot.
+5. `acting_beats` on a shot is a short list of micro-acting directions (gaze, eyebrow, head tilt, pause). Opsis appends them to the prompt.
+6. Read `manifest.json`: `personas` shows whether the persona was found, and `attachments` shows which `image_start` and `audio_guide` each shot got. If `personas` says not found, run `opsis persona pull <name>` and rerun.
+7. Lip-sync shots need the vocal stem at the storyboard `vocal_stem` path, or `--audio <master>`. Opsis slices it per shot.
+8. Burn lyric subtitles only when asked: add `--burn-lyrics` to `opsis produce` or `opsis assemble`.
+
 ## VRAM
 
 `opsis produce` unloads loaded Ollama models before rendering and restores them afterward. Do not start a heavy render while a large language model is still resident on the same GPU.

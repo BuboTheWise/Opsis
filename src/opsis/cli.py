@@ -15,6 +15,7 @@ from opsis.hardware import HardwareError, format_profiles, profiles_report
 from opsis.qa import evaluate_shot
 from opsis.qa_loop import ShotSelectionError, produce
 from opsis.schema import SchemaError, load_json, validate_job, validate_storyboard
+from opsis.personas import PersonaError, import_persona, list_personas, public_persona, pull_persona, resolve_persona
 from opsis.storyboard import build_storyboard
 
 
@@ -200,9 +201,16 @@ def cmd_produce(args: argparse.Namespace) -> int:
             gpu=args.gpu,
             test_count=args.test,
             shot_ids=args.shots,
+            persona=args.persona,
+            look=args.look,
+            burn_lyrics=args.burn_lyrics,
         )
     except HardwareError as exc:
         payload = {"ok": False, "error": str(exc), "next_actions": ["Run opsis profiles and pass a detected --gpu index."]}
+        _print(payload, args.json)
+        return 2
+    except PersonaError as exc:
+        payload = {"ok": False, "error": str(exc), "next_actions": ["Run opsis persona list, or opsis persona pull <name>."]}
         _print(payload, args.json)
         return 2
     except ShotSelectionError as exc:
@@ -256,12 +264,45 @@ def cmd_assemble(args: argparse.Namespace) -> int:
             args.out,
             audio=args.audio,
             manifest_path=args.manifest,
+            burn_lyrics=args.burn_lyrics,
         )
     except (SchemaError, FileNotFoundError, RuntimeError, OSError, ValueError) as exc:
         payload = {"ok": False, "error": str(exc), "next_actions": ["Pass --clips-dir with one passing clip per shot."]}
         _print(payload, args.json)
         return 2
     _print(manifest, args.json)
+    return 0
+
+
+def cmd_persona(args: argparse.Namespace) -> int:
+    action = args.persona_action
+    try:
+        if action == "pull":
+            payload = pull_persona(args.name, force=args.force)
+        elif action == "import":
+            payload = import_persona(args.source, persona_id=args.id, force=args.force)
+        elif action == "list":
+            items = list_personas()
+            payload = {"ok": True, "personas": items}
+            if not args.json:
+                if not items:
+                    print("No personas cached. Run: opsis persona pull claudia")
+                for item in items:
+                    looks = ", ".join(item["looks"]) or "-"
+                    print(f"{item['id']}  ({item['location']})  looks: {looks}")
+                return 0
+        elif action == "show":
+            persona = resolve_persona(args.name)
+            payload = {"ok": True, "persona": public_persona(persona)}
+        else:
+            payload = {"ok": False, "error": "unknown persona action"}
+            _print(payload, args.json)
+            return 2
+    except PersonaError as exc:
+        payload = {"ok": False, "error": str(exc), "next_actions": ["Run opsis persona list to see cached personas."]}
+        _print(payload, args.json)
+        return 2
+    _print(payload, args.json)
     return 0
 
 
@@ -340,8 +381,29 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="IDS",
         help="Comma-separated shot ids to render, for example 001,010,032",
     )
+    p.add_argument("--persona", default=None, help="Persona id or path; overrides the storyboard persona")
+    p.add_argument("--look", default=None, help="Look name used as the default wardrobe; per-shot look/wardrobe still wins")
+    p.add_argument("--burn-lyrics", action="store_true", help="Burn lyric subtitles into the assembled video")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_produce)
+
+    p = sub.add_parser("persona", help="Pull, import, list, and show offline persona bundles")
+    psub = p.add_subparsers(dest="persona_action", required=True)
+    q = psub.add_parser("pull", help="Fetch a known persona source into the offline cache")
+    q.add_argument("name")
+    q.add_argument("--force", action="store_true", help="Re-download even if cached")
+    q.add_argument("--json", action="store_true")
+    q = psub.add_parser("import", help="Import a persona folder or JSON file (path or URL) into the cache")
+    q.add_argument("source")
+    q.add_argument("--id", default=None)
+    q.add_argument("--force", action="store_true")
+    q.add_argument("--json", action="store_true")
+    q = psub.add_parser("list", help="List project-local and cached personas")
+    q.add_argument("--json", action="store_true")
+    q = psub.add_parser("show", help="Show one persona")
+    q.add_argument("name")
+    q.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_persona)
 
     p = sub.add_parser("profiles", help="List hardware profiles, detected GPUs, and the selected profile")
     p.add_argument("--json", action="store_true")
@@ -356,6 +418,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--audio")
     p.add_argument("--manifest")
     p.add_argument("--allow-best-effort", action="store_true")
+    p.add_argument("--burn-lyrics", action="store_true", help="Burn lyric subtitles into the assembled video")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_assemble)
     return parser
