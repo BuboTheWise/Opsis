@@ -41,7 +41,7 @@ BC250_DEVICE_IDS = {"0x13fe", "0x13f9", "0x13fa"}
 AMD_VENDOR = "0x1002"
 INTEL_VENDOR = "0x8086"
 
-CUDA_TORCH_INDEX = "https://download.pytorch.org/whl/cu124"
+CUDA_TORCH_INDEX = "https://download.pytorch.org/whl/cu128"
 ROCM_TORCH_INDEX = "https://download.pytorch.org/whl/rocm6.2"
 
 PROFILES: dict[str, dict[str, Any]] = {

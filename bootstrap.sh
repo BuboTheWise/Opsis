@@ -514,7 +514,7 @@ pip_install -e "$REPO_DIR"
 
 if [[ "${OPSIS_RESOLVED_INSTALL_TORCH}" == "1" && -n "${OPSIS_RESOLVED_TORCH_INDEX}" ]]; then
   say "[..] installing PyTorch ($OPSIS_RESOLVED_TORCH) from $OPSIS_RESOLVED_TORCH_INDEX"
-  if ! pip_install torch torchvision torchaudio --index-url "$OPSIS_RESOLVED_TORCH_INDEX"; then
+  if ! pip_install "torch>=2.7.0" torchvision torchaudio --index-url "$OPSIS_RESOLVED_TORCH_INDEX"; then
     say "[!!] PyTorch install failed from $OPSIS_RESOLVED_TORCH_INDEX (venv Python $(py_mm "$PY"))"
     FAILURES+=("PyTorch")
   elif ! "$PY" -c 'import torch' >/dev/null 2>&1; then
