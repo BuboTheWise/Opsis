@@ -1,0 +1,65 @@
+# Opsis specification
+
+Opsis orchestrates local video generation. WanGP is the render engine. Opsis owns planning, VRAM handoff, QA, retries, assembly, and provenance.
+
+## Schemas
+
+### opsis-storyboard/1
+
+`shots.json`:
+
+- `schema`: `opsis-storyboard/1`
+- `duration_s`, `bpm`, `fps`, `width`, `height`, `aspect`, `profile`
+- `source.kind`: `melos-manifest`, `audio`, or `manual`
+- `shots[]`: `id`, `start_s`, `end_s`, `duration_s`, `seed`, `keyframe_prompt`, `motion_prompt`, `mode` (`t2v`, `i2v`, `s2v`), `lip_sync`, `model`
+
+Shot windows target 6.5 seconds and stay between 5 and 8 seconds when the song is long enough. Boundaries snap to a beat grid when one is present and the snap stays inside that range.
+
+A lyric line marked `[close-up]` sets `lip_sync` and selects `wan2.2-s2v-14b`. `--lip-sync-vocals` marks every shot that overlaps a lyric.
+
+### opsis-job/1
+
+- `schema`: `opsis-job/1`
+- `storyboard`: path to shots.json
+- `backend`: `mock`, `wangp-cli`, `wangp-mcp`, or `comfyui`
+- `profile`: `24gb-3090`, `16gb`, or `plan-only`
+- `max_attempts`: integer, default 3
+- `audio`: optional soundtrack
+
+### opsis-manifest/1
+
+- `schema`: `opsis-manifest/1`
+- `watermark`: `none`
+- `status`: `passed`, `failed`, or `best_effort`
+- `shipped`: boolean
+- `attempts[]`: shot id, attempt number, seed, status, failure codes, relative output, SHA-256
+- `outputs`: relative path to `{sha256, bytes}`
+- `next_actions[]`
+
+## Backends
+
+- `WanGPCliBackend` writes a WanGP settings JSON and runs `python wgp.py --process <queue> --output-dir <dir>`.
+- `WanGPMcpBackend` posts a JSON-RPC `tools/call` to a WanGP MCP endpoint.
+- `ComfyUIApiBackend` posts a workflow to ComfyUI `/prompt`.
+- `MockVideoBackend` writes deterministic MP4 clips with ffmpeg for tests.
+
+## QA
+
+`opsis qa` uses ffprobe for stream, duration, resolution, and fps, and decodes small grayscale frames for:
+
+- `BLACK_FRAMES`: black-frame ratio at least 0.85
+- `FROZEN_CLIP`: mean frame-to-frame difference at most 0.8, and the clip is not black
+- `FLICKER_SPIKE`: a consecutive-frame brightness jump of at least 70
+- `INVALID_VIDEO`: missing file, corrupt file, or no video stream
+
+## Produce loop
+
+Default `--max-attempts 3`. Default is not to ship on failure.
+
+For each shot, render, then QA. On failure, add `9973 * attempt` to the seed and adjust the motion prompt or guidance for that shot only. If any shot never passes and `--allow-best-effort` is not set, do not assemble, set `shipped` false, and exit 3.
+
+Before rendering, unload loaded Ollama models (`GET /api/ps`, then `POST /api/generate` with `keep_alive: 0`). Afterward, warm those models again unless restore is disabled. `--ollama-url` targets a remote GPU host.
+
+## Assembly
+
+Trim each chosen clip to its storyboard duration, scale to the storyboard size, concatenate, optionally mux audio, and strip metadata. Write the sidecar manifest next to the export.

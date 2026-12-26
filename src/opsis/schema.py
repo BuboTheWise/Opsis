@@ -1,0 +1,126 @@
+"""Validated schemas for Opsis storyboards, jobs, and provenance manifests."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+STORYBOARD_SCHEMA = "opsis-storyboard/1"
+JOB_SCHEMA = "opsis-job/1"
+MANIFEST_SCHEMA = "opsis-manifest/1"
+
+ALLOWED_MODES = {"t2v", "i2v", "s2v"}
+ALLOWED_BACKENDS = {"mock", "wangp-cli", "wangp-mcp", "comfyui"}
+ALLOWED_PROFILES = {"24gb-3090", "16gb", "plan-only"}
+
+
+class SchemaError(ValueError):
+    """Raised when a document does not match an Opsis schema."""
+
+    def __init__(self, errors: list[str]) -> None:
+        self.errors = errors
+        super().__init__("; ".join(errors))
+
+
+def load_json(path: str | Path) -> Any:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def _require(doc: dict[str, Any], key: str, errors: list[str], kind: type | tuple[type, ...] | None = None) -> Any:
+    if key not in doc:
+        errors.append(f"missing field: {key}")
+        return None
+    value = doc[key]
+    if kind is not None and not isinstance(value, kind):
+        errors.append(f"field {key} has wrong type")
+    return value
+
+
+def validate_storyboard(doc: Any) -> dict[str, Any]:
+    errors: list[str] = []
+    if not isinstance(doc, dict):
+        raise SchemaError(["storyboard must be a JSON object"])
+    if doc.get("schema") != STORYBOARD_SCHEMA:
+        errors.append(f"schema must be {STORYBOARD_SCHEMA}")
+    shots = doc.get("shots")
+    if not isinstance(shots, list) or not shots:
+        errors.append("shots must be a non-empty list")
+        shots = []
+    fps = doc.get("fps", 24)
+    if not isinstance(fps, (int, float)) or fps <= 0:
+        errors.append("fps must be a positive number")
+    for key in ("width", "height"):
+        value = doc.get(key)
+        if not isinstance(value, int) or value <= 0:
+            errors.append(f"{key} must be a positive integer")
+    seen: set[str] = set()
+    for i, shot in enumerate(shots):
+        if not isinstance(shot, dict):
+            errors.append(f"shot {i} must be an object")
+            continue
+        sid = shot.get("id")
+        if not isinstance(sid, str) or not sid:
+            errors.append(f"shot {i} missing id")
+        elif sid in seen:
+            errors.append(f"duplicate shot id: {sid}")
+        else:
+            seen.add(sid)
+        for key in ("start_s", "end_s", "duration_s"):
+            if not isinstance(shot.get(key), (int, float)):
+                errors.append(f"shot {sid or i} missing numeric {key}")
+        dur = shot.get("duration_s")
+        if isinstance(dur, (int, float)) and dur <= 0:
+            errors.append(f"shot {sid or i} duration_s must be positive")
+        if not isinstance(shot.get("seed"), int):
+            errors.append(f"shot {sid or i} seed must be an integer")
+        mode = shot.get("mode", "i2v")
+        if mode not in ALLOWED_MODES:
+            errors.append(f"shot {sid or i} mode must be one of {sorted(ALLOWED_MODES)}")
+        if "lip_sync" in shot and not isinstance(shot["lip_sync"], bool):
+            errors.append(f"shot {sid or i} lip_sync must be boolean")
+        for key in ("keyframe_prompt", "motion_prompt"):
+            if key in shot and not isinstance(shot[key], str):
+                errors.append(f"shot {sid or i} {key} must be a string")
+    if errors:
+        raise SchemaError(errors)
+    return doc
+
+
+def validate_job(doc: Any) -> dict[str, Any]:
+    errors: list[str] = []
+    if not isinstance(doc, dict):
+        raise SchemaError(["job must be a JSON object"])
+    if doc.get("schema") != JOB_SCHEMA:
+        errors.append(f"schema must be {JOB_SCHEMA}")
+    if not isinstance(doc.get("storyboard"), str) or not doc.get("storyboard"):
+        errors.append("storyboard must be a path string")
+    backend = doc.get("backend", "mock")
+    if backend not in ALLOWED_BACKENDS:
+        errors.append(f"backend must be one of {sorted(ALLOWED_BACKENDS)}")
+    profile = doc.get("profile", "24gb-3090")
+    if profile not in ALLOWED_PROFILES:
+        errors.append(f"profile must be one of {sorted(ALLOWED_PROFILES)}")
+    attempts = doc.get("max_attempts", 3)
+    if not isinstance(attempts, int) or attempts < 1:
+        errors.append("max_attempts must be an integer >= 1")
+    if errors:
+        raise SchemaError(errors)
+    return doc
+
+
+def validate_manifest(doc: Any) -> dict[str, Any]:
+    errors: list[str] = []
+    if not isinstance(doc, dict):
+        raise SchemaError(["manifest must be a JSON object"])
+    if doc.get("schema") != MANIFEST_SCHEMA:
+        errors.append(f"schema must be {MANIFEST_SCHEMA}")
+    if not isinstance(doc.get("attempts"), list):
+        errors.append("attempts must be a list")
+    if doc.get("watermark", "none") != "none":
+        errors.append("watermark must be none")
+    if "outputs" in doc and not isinstance(doc["outputs"], dict):
+        errors.append("outputs must be an object")
+    if errors:
+        raise SchemaError(errors)
+    return doc

@@ -1,0 +1,201 @@
+"""Shot QA gate based on ffprobe metadata and decoded grayscale frames."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+BLACK_FRAMES = "BLACK_FRAMES"
+FROZEN_CLIP = "FROZEN_CLIP"
+INVALID_VIDEO = "INVALID_VIDEO"
+FLICKER_SPIKE = "FLICKER_SPIKE"
+DURATION_MISMATCH = "DURATION_MISMATCH"
+RESOLUTION_MISMATCH = "RESOLUTION_MISMATCH"
+FPS_MISMATCH = "FPS_MISMATCH"
+
+HINTS = {
+    BLACK_FRAMES: "Most frames are black. Re-seed this shot and strengthen the keyframe prompt with visible lighting.",
+    FROZEN_CLIP: "The clip barely moves. Re-seed and add clear subject or camera motion to the motion prompt.",
+    INVALID_VIDEO: "The file is missing, corrupt, or has no video stream. Render this shot again.",
+    FLICKER_SPIKE: "Brightness jumps sharply between frames. Re-seed and lower guidance slightly for steadier lighting.",
+    DURATION_MISMATCH: "Clip duration is outside tolerance. Render again at the storyboard duration.",
+    RESOLUTION_MISMATCH: "Clip resolution does not match the storyboard. Render again at the storyboard size.",
+    FPS_MISMATCH: "Clip frame rate does not match the storyboard. Render again at the storyboard fps.",
+}
+
+SAMPLE_W = 64
+SAMPLE_H = 36
+
+
+def _run(cmd: list[str], timeout: float = 60) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(cmd, check=False, capture_output=True, timeout=timeout)
+
+
+def probe_video(path: str | Path) -> dict[str, Any]:
+    p = Path(path)
+    if not p.exists() or p.stat().st_size == 0:
+        return {"ok": False, "error": "missing or empty file"}
+    try:
+        proc = _run([
+            "ffprobe", "-v", "error",
+            "-show_streams", "-show_format",
+            "-of", "json",
+            str(p),
+        ])
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"ok": False, "error": str(exc)}
+    if proc.returncode != 0:
+        return {"ok": False, "error": proc.stderr.decode("utf-8", "ignore")[:300]}
+    try:
+        data = json.loads(proc.stdout.decode("utf-8"))
+    except ValueError:
+        return {"ok": False, "error": "ffprobe returned invalid json"}
+    video = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
+    if video is None:
+        return {"ok": False, "error": "no video stream"}
+    duration = None
+    for src in (video.get("duration"), (data.get("format") or {}).get("duration")):
+        try:
+            if src is not None:
+                duration = float(src)
+                break
+        except ValueError:
+            continue
+    fps = None
+    rate = video.get("avg_frame_rate") or video.get("r_frame_rate") or "0/0"
+    if isinstance(rate, str) and "/" in rate:
+        num, den = rate.split("/", 1)
+        try:
+            if float(den) != 0:
+                fps = float(num) / float(den)
+        except ValueError:
+            fps = None
+    return {
+        "ok": True,
+        "width": int(video.get("width") or 0),
+        "height": int(video.get("height") or 0),
+        "duration_s": duration,
+        "fps": fps,
+        "codec": video.get("codec_name"),
+    }
+
+
+def decode_gray_frames(path: str | Path) -> list[bytes]:
+    frame_size = SAMPLE_W * SAMPLE_H
+    try:
+        proc = _run([
+            "ffmpeg", "-v", "error", "-i", str(path),
+            "-vf", f"scale={SAMPLE_W}:{SAMPLE_H},format=gray",
+            "-f", "rawvideo", "-",
+        ], timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if proc.returncode != 0 or not proc.stdout:
+        return []
+    raw = proc.stdout
+    frames = []
+    for i in range(0, len(raw) - frame_size + 1, frame_size):
+        frames.append(raw[i:i + frame_size])
+    return frames
+
+
+def _mean(frame: bytes) -> float:
+    return sum(frame) / len(frame) if frame else 0.0
+
+
+def _mad(a: bytes, b: bytes) -> float:
+    if not a or len(a) != len(b):
+        return 0.0
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+
+def analyze_frames(frames: list[bytes]) -> dict[str, Any]:
+    if not frames:
+        return {"frame_count": 0, "black_ratio": 1.0, "motion": 0.0, "max_luma_jump": 0.0}
+    means = [_mean(f) for f in frames]
+    black = sum(1 for m in means if m < 16.0)
+    diffs = [_mad(frames[i], frames[i - 1]) for i in range(1, len(frames))]
+    jumps = [abs(means[i] - means[i - 1]) for i in range(1, len(means))]
+    motion = sum(diffs) / len(diffs) if diffs else 0.0
+    return {
+        "frame_count": len(frames),
+        "black_ratio": round(black / len(frames), 4),
+        "motion": round(motion, 4),
+        "max_luma_jump": round(max(jumps) if jumps else 0.0, 4),
+        "mean_luma": round(sum(means) / len(means), 3),
+    }
+
+
+def evaluate_shot(
+    path: str | Path,
+    *,
+    expected_duration_s: float | None = None,
+    expected_width: int | None = None,
+    expected_height: int | None = None,
+    expected_fps: float | None = None,
+    duration_tolerance_s: float = 0.45,
+    fps_tolerance: float = 1.5,
+    black_ratio_fail: float = 0.85,
+    frozen_motion_max: float = 0.8,
+    flicker_jump_min: float = 70.0,
+) -> dict[str, Any]:
+    probe = probe_video(path)
+    codes: list[str] = []
+    if not probe.get("ok"):
+        codes.append(INVALID_VIDEO)
+        return {
+            "ok": False,
+            "path": Path(path).name,
+            "failure_codes": codes,
+            "hints": [HINTS[c] for c in codes],
+            "probe": probe,
+            "frames": {},
+        }
+
+    frames = decode_gray_frames(path)
+    stats = analyze_frames(frames)
+    if stats["frame_count"] == 0:
+        codes.append(INVALID_VIDEO)
+
+    if expected_duration_s is not None and probe.get("duration_s") is not None:
+        if abs(float(probe["duration_s"]) - float(expected_duration_s)) > duration_tolerance_s:
+            codes.append(DURATION_MISMATCH)
+    if expected_width and expected_height:
+        if int(probe.get("width") or 0) != int(expected_width) or int(probe.get("height") or 0) != int(expected_height):
+            codes.append(RESOLUTION_MISMATCH)
+    if expected_fps and probe.get("fps"):
+        if abs(float(probe["fps"]) - float(expected_fps)) > fps_tolerance:
+            codes.append(FPS_MISMATCH)
+
+    if stats["frame_count"] and stats["black_ratio"] >= black_ratio_fail:
+        codes.append(BLACK_FRAMES)
+    elif stats["frame_count"] > 1 and stats["motion"] <= frozen_motion_max:
+        codes.append(FROZEN_CLIP)
+
+    if stats["frame_count"] > 1 and stats["max_luma_jump"] >= flicker_jump_min and BLACK_FRAMES not in codes:
+        codes.append(FLICKER_SPIKE)
+
+    # Stable order, unique.
+    ordered = []
+    for code in (
+        INVALID_VIDEO, BLACK_FRAMES, FROZEN_CLIP, FLICKER_SPIKE,
+        DURATION_MISMATCH, RESOLUTION_MISMATCH, FPS_MISMATCH,
+    ):
+        if code in codes and code not in ordered:
+            ordered.append(code)
+
+    return {
+        "ok": not ordered,
+        "path": Path(path).name,
+        "failure_codes": ordered,
+        "hints": [HINTS[c] for c in ordered],
+        "probe": {
+            "width": probe.get("width"),
+            "height": probe.get("height"),
+            "duration_s": probe.get("duration_s"),
+            "fps": probe.get("fps"),
+        },
+        "frames": stats,
+    }

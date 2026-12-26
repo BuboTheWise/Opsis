@@ -1,0 +1,283 @@
+"""Opsis command line."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from opsis.assemble import assemble_video
+from opsis.doctor import format_doctor, run_doctor
+from opsis.qa import evaluate_shot
+from opsis.qa_loop import produce
+from opsis.schema import SchemaError, load_json, validate_job, validate_storyboard
+from opsis.storyboard import build_storyboard
+
+
+def _print(payload: Any, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(payload, indent=2))
+    elif isinstance(payload, dict) and "text" in payload:
+        print(payload["text"])
+    else:
+        print(json.dumps(payload, indent=2))
+
+
+def _repo_root() -> Path:
+    here = Path(__file__).resolve()
+    for parent in [Path.cwd(), *here.parents]:
+        if (parent / "bootstrap.sh").exists():
+            return parent
+    return Path.cwd()
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    report = run_doctor(install_dir=args.install_dir, ollama_url=args.ollama_url)
+    if args.json:
+        _print(report, True)
+    else:
+        print(format_doctor(report))
+    return 0 if report.get("ok") else 1
+
+
+def cmd_bootstrap(args: argparse.Namespace) -> int:
+    script = _repo_root() / "bootstrap.sh"
+    if not script.exists():
+        payload = {"ok": False, "error": "bootstrap.sh not found", "next_actions": ["Run ./bootstrap.sh from the Opsis checkout."]}
+        _print(payload, True if args.json else False)
+        return 2
+    cmd = ["bash", str(script), "--profile", args.profile]
+    if args.dry_run:
+        cmd.append("--dry-run")
+    if args.skip_models:
+        cmd.append("--skip-models")
+    if args.install_dir:
+        cmd.extend(["--install-dir", args.install_dir])
+    proc = subprocess.run(cmd, check=False)
+    return proc.returncode
+
+
+def cmd_storyboard(args: argparse.Namespace) -> int:
+    try:
+        board = build_storyboard(
+            melos_manifest=args.melos_manifest,
+            audio=args.audio,
+            lyrics=args.lyrics,
+            beats_path=args.beats,
+            profile=args.profile,
+            fps=args.fps,
+            seed=args.seed,
+            style_prompt=args.style_prompt,
+            lip_sync_vocals=args.lip_sync_vocals,
+            base_dir=Path(args.out).parent if args.out else None,
+        )
+    except (ValueError, SchemaError, OSError) as exc:
+        payload = {"ok": False, "error": str(exc), "next_actions": ["Pass --melos-manifest or --audio with a readable duration."]}
+        _print(payload, args.json)
+        return 2
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(board, indent=2) + "\n", encoding="utf-8")
+    payload = {"ok": True, "out": out.name, "shot_count": len(board["shots"]), "duration_s": board["duration_s"], "storyboard": board}
+    _print(payload, args.json)
+    return 0
+
+
+def cmd_qa(args: argparse.Namespace) -> int:
+    expected_duration = args.duration
+    width = args.width
+    height = args.height
+    fps = args.fps
+    if args.storyboard:
+        board = validate_storyboard(load_json(args.storyboard))
+        width = width or board["width"]
+        height = height or board["height"]
+        fps = fps or board["fps"]
+        if args.shot:
+            match = next((s for s in board["shots"] if s["id"] == args.shot), None)
+            if match and expected_duration is None:
+                expected_duration = match["duration_s"]
+    report = evaluate_shot(
+        args.video,
+        expected_duration_s=expected_duration,
+        expected_width=width,
+        expected_height=height,
+        expected_fps=fps,
+    )
+    _print(report, args.json)
+    return 0 if report.get("ok") else 1
+
+
+def _resolve_produce_inputs(args: argparse.Namespace) -> tuple[Path, str, int, Path | None]:
+    target = Path(args.input)
+    backend = args.backend
+    max_attempts = args.max_attempts
+    audio = Path(args.audio) if args.audio else None
+    if target.suffix == ".json":
+        doc = load_json(target)
+        if isinstance(doc, dict) and doc.get("schema") == "opsis-job/1":
+            job = validate_job(doc)
+            storyboard = Path(job["storyboard"])
+            if not storyboard.is_absolute():
+                storyboard = target.parent / storyboard
+            backend = args.backend or job.get("backend", "mock")
+            if args.max_attempts is None:
+                max_attempts = int(job.get("max_attempts", 3))
+            if audio is None and job.get("audio"):
+                audio = Path(job["audio"])
+                if not audio.is_absolute():
+                    audio = target.parent / audio
+            return storyboard, backend or "mock", int(max_attempts or 3), audio
+    return target, backend or "mock", int(max_attempts or 3), audio
+
+
+def cmd_produce(args: argparse.Namespace) -> int:
+    try:
+        storyboard, backend, max_attempts, audio = _resolve_produce_inputs(args)
+        manifest, code = produce(
+            storyboard,
+            args.out_dir,
+            backend_name=backend,
+            max_attempts=max_attempts,
+            allow_best_effort=args.allow_best_effort,
+            audio=audio,
+            unload_ollama=not args.no_unload_ollama,
+            ollama_url=args.ollama_url,
+            restore_ollama=not args.no_restore_ollama,
+        )
+    except (SchemaError, ValueError, OSError, json.JSONDecodeError) as exc:
+        payload = {"ok": False, "error": str(exc), "next_actions": ["Validate the storyboard or job JSON and rerun opsis produce."]}
+        _print(payload, args.json)
+        return 2
+    _print(manifest, args.json)
+    return code
+
+
+def cmd_assemble(args: argparse.Namespace) -> int:
+    try:
+        board = validate_storyboard(load_json(args.storyboard))
+        clips_dir = Path(args.clips_dir)
+        clips: dict[str, Path] = {}
+        manifest_in = clips_dir / "manifest.json"
+        chosen: dict[str, str] = {}
+        if manifest_in.exists():
+            man = load_json(manifest_in)
+            if man.get("status") == "failed" and not args.allow_best_effort:
+                payload = {
+                    "ok": False,
+                    "error": "produce manifest status is failed",
+                    "next_actions": man.get("next_actions") or ["Rerun opsis produce until every shot passes QA."],
+                }
+                _print(payload, args.json)
+                return 3
+            for attempt in man.get("attempts") or []:
+                if attempt.get("status") == "passed" and attempt.get("output"):
+                    chosen[attempt["shot_id"]] = attempt["output"]
+        for shot in board["shots"]:
+            sid = shot["id"]
+            if sid in chosen:
+                clips[sid] = clips_dir / chosen[sid] if not Path(chosen[sid]).is_absolute() else Path(chosen[sid])
+                # outputs are stored relative to the produce out dir, which is clips_dir or its parent
+                if not clips[sid].exists():
+                    alt = clips_dir.parent / chosen[sid]
+                    if alt.exists():
+                        clips[sid] = alt
+            if sid not in clips or not clips[sid].exists():
+                candidates = sorted(clips_dir.glob(f"{sid}*.mp4")) + sorted((clips_dir / "shots").glob(f"{sid}*.mp4"))
+                if candidates:
+                    clips[sid] = candidates[-1]
+        manifest = assemble_video(
+            board,
+            clips,
+            args.out,
+            audio=args.audio,
+            manifest_path=args.manifest,
+        )
+    except (SchemaError, FileNotFoundError, RuntimeError, OSError, ValueError) as exc:
+        payload = {"ok": False, "error": str(exc), "next_actions": ["Pass --clips-dir with one passing clip per shot."]}
+        _print(payload, args.json)
+        return 2
+    _print(manifest, args.json)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="opsis", description="Local-first AI video studio orchestrator for WanGP and Wan 2.2.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("doctor", help="Check GPU, ffmpeg, WanGP, Ollama, and disk")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--install-dir")
+    p.add_argument("--ollama-url")
+    p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("bootstrap", help="Run the bootstrap installer")
+    p.add_argument("--profile", default="24gb-3090", choices=["24gb-3090", "16gb", "plan-only"])
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--skip-models", action="store_true")
+    p.add_argument("--install-dir")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_bootstrap)
+
+    p = sub.add_parser("storyboard", help="Build a beat-locked shots.json")
+    p.add_argument("--melos-manifest")
+    p.add_argument("--audio")
+    p.add_argument("--lyrics")
+    p.add_argument("--beats")
+    p.add_argument("--profile", default="24gb-3090", choices=["24gb-3090", "16gb", "plan-only"])
+    p.add_argument("--fps", type=int, default=24)
+    p.add_argument("--seed", type=int, default=1000)
+    p.add_argument("--style-prompt", default="original cinematic scene, coherent lighting, natural motion")
+    p.add_argument("--lip-sync-vocals", action="store_true")
+    p.add_argument("--out", default="shots.json")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_storyboard)
+
+    p = sub.add_parser("qa", help="Run the shot QA gate on one clip")
+    p.add_argument("video")
+    p.add_argument("--storyboard")
+    p.add_argument("--shot")
+    p.add_argument("--duration", type=float)
+    p.add_argument("--width", type=int)
+    p.add_argument("--height", type=int)
+    p.add_argument("--fps", type=float)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_qa)
+
+    p = sub.add_parser("produce", help="Render shots, QA them, retry failures, and assemble")
+    p.add_argument("input", help="shots.json or an opsis-job/1 file")
+    p.add_argument("--out-dir", default="runs/produce")
+    p.add_argument("--backend", default=None, choices=["mock", "wangp-cli", "wangp-mcp", "comfyui"])
+    p.add_argument("--max-attempts", type=int, default=None)
+    p.add_argument("--allow-best-effort", action="store_true")
+    p.add_argument("--no-ship-on-fail", action="store_true", default=True, help="Default: refuse to ship if any shot fails all attempts")
+    p.add_argument("--audio")
+    p.add_argument("--ollama-url")
+    p.add_argument("--no-unload-ollama", action="store_true")
+    p.add_argument("--no-restore-ollama", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_produce)
+
+    p = sub.add_parser("assemble", help="Trim, concatenate, mux audio, and strip metadata")
+    p.add_argument("--storyboard", required=True)
+    p.add_argument("--clips-dir", required=True)
+    p.add_argument("--out", default="final.mp4")
+    p.add_argument("--audio")
+    p.add_argument("--manifest")
+    p.add_argument("--allow-best-effort", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_assemble)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

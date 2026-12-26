@@ -1,0 +1,101 @@
+{
+  "schema": "opsis-pins/1",
+  "engine": {
+    "name": "WanGP",
+    "url": "https://github.com/deepbeepmeep/Wan2GP.git",
+    "commit": "339dd1d7e6927d17ec4f2ef5838bf043996b3b58",
+    "note": "Pinned upstream commit. bootstrap.sh checks this commit out after cloning."
+  },
+  "models": {
+    "wan2.2-ti2v-5b": {
+      "repo": "Wan-AI/Wan2.2-TI2V-5B",
+      "license": "Apache-2.0",
+      "role": "fast 720p text/image-to-video drafts",
+      "profiles": [
+        "24gb-3090",
+        "16gb"
+      ]
+    },
+    "wan2.2-t2v-a14b": {
+      "repo": "Wan-AI/Wan2.2-T2V-A14B",
+      "license": "Apache-2.0",
+      "role": "A14B text-to-video; use FP8 weights on 24 GB",
+      "profiles": [
+        "24gb-3090"
+      ]
+    },
+    "wan2.2-i2v-a14b": {
+      "repo": "Wan-AI/Wan2.2-I2V-A14B",
+      "license": "Apache-2.0",
+      "role": "A14B image-to-video from keyframes; use FP8 weights on 24 GB",
+      "profiles": [
+        "24gb-3090"
+      ]
+    },
+    "wan2.2-s2v-14b": {
+      "repo": "Wan-AI/Wan2.2-S2V-14B",
+      "license": "Apache-2.0",
+      "role": "audio-driven lip-sync for vocal close-ups",
+      "profiles": [
+        "24gb-3090"
+      ]
+    },
+    "lightx2v-wan2.2-4step": {
+      "repo": "lightx2v/Wan2.2-Lightning",
+      "license": "Apache-2.0",
+      "role": "optional 4-step LoRA for A14B",
+      "profiles": [
+        "24gb-3090"
+      ]
+    },
+    "qwen-image": {
+      "repo": "Qwen/Qwen-Image",
+      "license": "Apache-2.0",
+      "role": "optional keyframe stills",
+      "optional": true,
+      "profiles": [
+        "24gb-3090",
+        "16gb"
+      ]
+    },
+    "flux-schnell": {
+      "repo": "black-forest-labs/FLUX.1-schnell",
+      "license": "Apache-2.0",
+      "role": "optional keyframe stills",
+      "optional": true,
+      "profiles": [
+        "24gb-3090"
+      ]
+    }
+  },
+  "profiles": {
+    "24gb-3090": {
+      "vram_gb": 24,
+      "default_models": [
+        "wan2.2-ti2v-5b",
+        "wan2.2-i2v-a14b",
+        "lightx2v-wan2.2-4step"
+      ],
+      "resolution": "832x480",
+      "fps": 24,
+      "offload": false
+    },
+    "16gb": {
+      "vram_gb": 16,
+      "default_models": [
+        "wan2.2-ti2v-5b"
+      ],
+      "resolution": "832x480",
+      "fps": 24,
+      "offload": true
+    },
+    "plan-only": {
+      "vram_gb": 0,
+      "default_models": [],
+      "resolution": "832x480",
+      "fps": 24,
+      "offload": true,
+      "note": "Print the install plan only. Do not clone engines or download weights."
+    }
+  }
+}
