@@ -155,7 +155,13 @@ def wangp_frame_plan(shot: dict[str, Any], board: dict[str, Any], quality: str |
         cap = int(cap_s * fps)
         cap -= (cap - 1) % 4
         frames = _align_4n1(int(round(duration * fps)))
-        return fps, min(max(frames, 17), cap)
+        frames = min(max(frames, 17), cap)
+        if normalize_quality(quality) == "draft":
+            # One InfiniteTalk sliding window (81 frames, ~3.24 s at 25 fps).
+            # The draft cap above is counted at 16 fps and becomes 125 frames
+            # at 25 fps, which plans two windows and roughly doubles preview time.
+            frames = min(frames, 81)
+        return fps, frames
     if is_wan22_model(shot.get("model")):
         frames = _align_4n1(int(round(duration * WAN22_FPS)))
         cap = min(WAN22_WINDOW_FRAMES, int(preset["max_frames"]))

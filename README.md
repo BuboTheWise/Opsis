@@ -120,6 +120,8 @@ For a quick one-shot smoke test:
 opsis produce video/v18a2/shots.json --backend wangp-cli --audio master.mp3 --quality draft --test 1
 ```
 
+Lip-sync shots rendered with InfiniteTalk are capped at one sliding window in `--quality draft` (81 frames, about 3.24 s at 25 fps) so a preview stays near one window instead of two.
+
 The chosen preset is recorded as `"quality"` in `manifest.json`. Shot QA compares each WanGP clip with the preset it was rendered at (draft clips are about 5 s at 832x480 and 16 fps), not with the assembled output.
 
 Opsis passes the hardware profile's WanGP memory profile to `wgp.py` as `--profile` (from `OPSIS_WANGP_MMGP`; `3` = HighRAM_LowVRAM on `nvidia-24g` and `amd-rocm-24g`). Each WanGP run starts in its own process group, and a timeout (`OPSIS_SHOT_TIMEOUT_S`, default 3600) or Ctrl-C kills that whole group, so no GPU worker is left running for the next attempt.

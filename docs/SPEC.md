@@ -48,7 +48,8 @@ A lyric line marked `[close-up]` sets `lip_sync` and selects `wan2.2-s2v-14b`. `
 `opsis qa` uses ffprobe for stream, duration, resolution, and fps, and decodes small grayscale frames for:
 
 - `BLACK_FRAMES`: black-frame ratio at least 0.85
-- `FROZEN_CLIP`: mean frame-to-frame difference at most 0.8, and the clip is not black
+- `FROZEN_CLIP`: mean frame-to-frame difference at most 0.8, and the clip is not black. Lip-sync shots (`s2v` / InfiniteTalk) use 0.15, and shots whose motion prompt asks for almost static, very slow, still quiet, or minimal movement use 0.20, so a calm singing close-up or a slow macro push-in is not rejected while a truly frozen still still fails.
+- `RESOLUTION_MISMATCH`: the clip size differs from the requested render size. Lip-sync shots may use InfiniteTalk's 480p aspect bucket, so any valid clip whose shorter side is at least 360 and whose longer side is at most 1920 is accepted. Assembly fits mixed aspect ratios inside the storyboard frame and pads the rest.
 - `FLICKER_SPIKE`: a consecutive-frame brightness jump of at least 70
 - `INVALID_VIDEO`: missing file, corrupt file, or no video stream
 

@@ -170,7 +170,13 @@ def assemble_video(
             "ffmpeg", "-y", "-v", "error",
             "-i", str(src),
             "-t", f"{dur:.3f}",
-            "-vf", f"scale={width}:{height},fps={fps},format=yuv420p",
+            # Fit mixed aspect ratios (InfiniteTalk buckets to the portrait)
+            # inside the storyboard frame and pad the rest, instead of stretching.
+            "-vf", (
+                f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,"
+                f"fps={fps},format=yuv420p"
+            ),
             "-an",
             "-c:v", "libx264", "-preset", "ultrafast",
             "-map_metadata", "-1",

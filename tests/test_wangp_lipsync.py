@@ -52,7 +52,7 @@ def test_all_wangp_model_keys() -> None:
     }
 
 
-@pytest.mark.parametrize("quality,frames", [("draft", 125), ("fast", 145), ("final", 145)])
+@pytest.mark.parametrize("quality,frames", [("draft", 81), ("fast", 145), ("final", 145)])
 def test_lipsync_exports_reference_image_and_audio(tmp_path: Path, quality: str, frames: int) -> None:
     portrait = tmp_path / "portrait.png"
     portrait.write_bytes(b"portrait")

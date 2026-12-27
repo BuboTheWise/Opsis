@@ -143,6 +143,63 @@ def analyze_frames(frames: list[bytes]) -> dict[str, Any]:
     }
 
 
+# Full-frame mean abs diff. Normal dynamic shots use 0.8.
+# Lip-sync close-ups mostly move the mouth, eyes, and a slight head tilt,
+# and intentionally slow or still shots move even less, so those use a
+# lower bar. A truly frozen still (near 0.0) still fails both.
+FROZEN_MOTION_DEFAULT = 0.8
+FROZEN_MOTION_LIPSYNC = 0.15
+FROZEN_MOTION_SLOW = 0.20
+
+SLOW_MOTION_PHRASES = (
+    "almost static",
+    "very slow",
+    "still, quiet",
+    "still quiet",
+    "minimal movement",
+)
+
+# InfiniteTalk / S2V buckets output to the reference portrait aspect ratio
+# around 480p. Assembly scales and pads to the storyboard size afterwards.
+BUCKET_MIN_SIDE = 360
+BUCKET_MAX_SIDE = 1920
+
+
+def shot_is_lipsync(shot: dict[str, Any] | None) -> bool:
+    if not shot:
+        return False
+    mode = str(shot.get("mode") or "").lower()
+    model = str(shot.get("model") or "").lower()
+    return mode == "s2v" or bool(shot.get("lip_sync")) or "s2v" in model or "infinitetalk" in model
+
+
+def shot_asks_for_slow_motion(shot: dict[str, Any] | None) -> bool:
+    if not shot:
+        return False
+    text = " ".join(
+        str(shot.get(key) or "")
+        for key in ("motion_prompt", "composed_prompt")
+    ).lower()
+    return any(phrase in text for phrase in SLOW_MOTION_PHRASES)
+
+
+def frozen_threshold_for_shot(shot: dict[str, Any] | None) -> float:
+    if shot_is_lipsync(shot):
+        return FROZEN_MOTION_LIPSYNC
+    if shot_asks_for_slow_motion(shot):
+        return FROZEN_MOTION_SLOW
+    return FROZEN_MOTION_DEFAULT
+
+
+def resolution_is_480p_bucket(width: int, height: int) -> bool:
+    """True when both sides sit inside a reasonable 480p aspect-bucket range."""
+    if width <= 0 or height <= 0:
+        return False
+    shorter = min(width, height)
+    longer = max(width, height)
+    return shorter >= BUCKET_MIN_SIDE and longer <= BUCKET_MAX_SIDE
+
+
 def evaluate_shot(
     path: str | Path,
     *,
@@ -153,8 +210,10 @@ def evaluate_shot(
     duration_tolerance_s: float = 0.45,
     fps_tolerance: float = 1.5,
     black_ratio_fail: float = 0.85,
-    frozen_motion_max: float = 0.8,
+    frozen_motion_max: float | None = None,
     flicker_jump_min: float = 70.0,
+    allow_aspect_bucket: bool = False,
+    shot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     probe = probe_video(path)
     codes: list[str] = []
@@ -177,8 +236,16 @@ def evaluate_shot(
     if expected_duration_s is not None and probe.get("duration_s") is not None:
         if abs(float(probe["duration_s"]) - float(expected_duration_s)) > duration_tolerance_s:
             codes.append(DURATION_MISMATCH)
+    if frozen_motion_max is None:
+        frozen_motion_max = frozen_threshold_for_shot(shot)
+    if shot_is_lipsync(shot):
+        allow_aspect_bucket = True
+
     if expected_width and expected_height:
-        if int(probe.get("width") or 0) != int(expected_width) or int(probe.get("height") or 0) != int(expected_height):
+        width = int(probe.get("width") or 0)
+        height = int(probe.get("height") or 0)
+        exact = width == int(expected_width) and height == int(expected_height)
+        if not exact and not (allow_aspect_bucket and resolution_is_480p_bucket(width, height)):
             codes.append(RESOLUTION_MISMATCH)
     if expected_fps and probe.get("fps"):
         if abs(float(probe["fps"]) - float(expected_fps)) > fps_tolerance:

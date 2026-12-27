@@ -264,7 +264,7 @@ def produce(
                         # WanGP renders Wan 2.2 at 16 fps (and draft/fast at 832x480);
                         # assembly converts to the storyboard size and fps later.
                         expectations = wangp_qa_expectations(shot, board, quality)
-                    qa = evaluate_shot(clip, **expectations)
+                    qa = evaluate_shot(clip, shot=shot, **expectations)
                 record = {
                     "shot_id": shot["id"],
                     "attempt": attempt,
