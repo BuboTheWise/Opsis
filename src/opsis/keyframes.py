@@ -1,0 +1,519 @@
+"""Generate one scene keyframe per shot with WanGP's native image models."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from opsis import backends
+from opsis.contact_sheet import auto_contact_sheet, read_manifest, relative_location
+from opsis.hardware import apply_device_env, resolve_selection
+from opsis.provenance import build_manifest, redact_text, sha256_file, write_manifest
+from opsis.schema import load_json, validate_storyboard
+from opsis.vram import unload_ollama_models, vram_handoff
+
+# Verified against Wan2GP v24.01 (339dd1d7e6927d17ec4f2ef5838bf043996b3b58).
+# WanGP registers each defaults/<model_type>.json file under that file name.
+TEXT_TO_IMAGE_MODEL = "qwen_image_2512_20B"
+IMAGE_EDIT_MODEL = "qwen_image_edit_plus2_20B"
+KEYFRAME_MODELS = (TEXT_TO_IMAGE_MODEL, IMAGE_EDIT_MODEL)
+LOCATION_INDEX = ".opsis-keyframes.json"
+
+SINGLE_FRAME_PROMPT = (
+    "single cinematic film still, no split screen, no collage, no turnaround sheet, "
+    "no plain studio backdrop"
+)
+ANTI_COLLAGE_NEGATIVE = (
+    "split screen, collage, grid, multiple panels, turnaround sheet, character reference sheet, "
+    "plain studio backdrop, grey studio background, duplicate person, illustration, "
+    "text, watermark, blurry, low resolution"
+)
+SMALL_PROFILES = {"16gb", "nvidia-16g", "nvidia-12g", "amd-rocm-16g", "bc250-16g"}
+
+
+def keyframe_resolution(board: dict[str, Any], profile: str | None = None) -> tuple[int, int]:
+    w = int(board.get("width") or 1280)
+    h = int(board.get("height") or 720)
+    small = str(profile or board.get("profile") or "") in SMALL_PROFILES
+    long_side = 832 if small else 1280
+    if w >= h:
+        width = long_side
+        height = long_side * h / w
+    else:
+        height = long_side
+        width = long_side * w / h
+
+    def align(v: float) -> int:
+        return max(64, int(round(v / 16.0)) * 16)
+
+    return align(width), align(height)
+
+
+def keyframe_settings(
+    shot: dict[str, Any],
+    board: dict[str, Any],
+    *,
+    profile: str | None = None,
+    seed: int | None = None,
+) -> dict[str, Any]:
+    from opsis.storyboard import _join_unique, merge_negative
+
+    info = shot.get("_opsis") or {}
+    persona = info.get("persona") or info.get("persona_requested")
+    reference = info.get("face_sheet")
+    scene = str(
+        shot.get("composed_keyframe_prompt")
+        or shot.get("keyframe_prompt")
+        or shot.get("composed_prompt")
+        or shot.get("motion_prompt")
+        or "cinematic scene"
+    )
+    motion = str(shot.get("motion_prompt") or "")
+    # Motion prompts often carry additional scene and wardrobe details.
+    parts = [scene]
+    if motion and shot.get("keyframe_prompt") and motion.strip() != str(shot.get("keyframe_prompt")).strip():
+        parts.append(motion)
+    parts.append("Photographic 35mm film still, one continuous full-frame scene with a detailed environment")
+    parts.append(SINGLE_FRAME_PROMPT)
+    if persona:
+        parts.insert(
+            0,
+            "Create a new scene featuring the same person shown in the reference image. "
+            "Use the reference only for the person's identity, face, and hair. "
+            "Show this person once, placed naturally inside the following scene",
+        )
+    prompt = _join_unique([" ".join(p.split()) for p in parts]) + "."
+    negative = merge_negative(
+        shot.get("composed_negative_prompt")
+        or shot.get("negative_prompt")
+        or board.get("negative_prompt")
+        or board.get("negative_prompt_default"),
+        ANTI_COLLAGE_NEGATIVE,
+    )
+    width, height = keyframe_resolution(board, profile)
+    settings: dict[str, Any] = {
+        "model_type": IMAGE_EDIT_MODEL if persona else TEXT_TO_IMAGE_MODEL,
+        "prompt": prompt,
+        "negative_prompt": negative,
+        "resolution": f"{width}x{height}",
+        "image_mode": 1,
+        "image_prompt_type": "",
+        "video_prompt_type": "",
+        "audio_prompt_type": "",
+        "multi_prompts_gen_type": "FG",
+        "prompt_enhancer": "",
+        "seed": int(shot.get("seed") or 0) if seed is None else int(seed),
+        "guidance_scale": 4.0,
+        "guidance_phases": 1,
+        "num_inference_steps": 30,
+        "batch_size": 1,
+    }
+    if persona:
+        if reference:
+            # "I" means the reference images are people/objects. Unlike "KI",
+            # it keeps the requested storyboard aspect ratio.
+            settings.update({
+                "image_refs": [str(Path(reference).resolve())],
+                "video_prompt_type": "I",
+                "remove_background_images_ref": 0,
+            })
+    return settings
+
+
+def verify_wangp_model(wangp_dir: Path, model: str) -> None:
+    if model not in KEYFRAME_MODELS:
+        raise ValueError(f"unverified WanGP keyframe model: {model}")
+    definition = Path(wangp_dir) / "defaults" / f"{model}.json"
+    if not definition.is_file():
+        raise ValueError(
+            f"WanGP model {model} was not found in the installed WanGP defaults. "
+            "Install the WanGP version pinned by Opsis with ./bootstrap.sh."
+        )
+
+
+def validate_keyframe(path: Path) -> tuple[bool, str]:
+    path = Path(path)
+    if not path.is_file():
+        return False, "keyframe is missing"
+    if path.stat().st_size == 0:
+        return False, "keyframe is empty"
+    try:
+        proc = subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-nostdin", "-i", str(path),
+                "-frames:v", "1", "-vf", "scale=64:36,format=gray",
+                "-f", "rawvideo", "-pix_fmt", "gray", "-",
+            ],
+            check=False, capture_output=True, timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"cannot decode keyframe: {exc.__class__.__name__}"
+    if proc.returncode != 0 or not proc.stdout:
+        return False, "keyframe is not a readable image"
+    from opsis.qa import _frame_is_black
+
+    if _frame_is_black(proc.stdout):
+        return False, "keyframe is black"
+    return True, "ok"
+
+
+def _convert_png(src: Path, dest: Path) -> None:
+    proc = subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error", "-nostdin", "-i", str(src),
+            "-frames:v", "1", "-map_metadata", "-1", "-f", "image2", "-c:v", "png", str(dest),
+        ],
+        check=False, capture_output=True, text=True, timeout=120,
+    )
+    if proc.returncode != 0 or not dest.is_file():
+        raise RuntimeError(proc.stderr.strip() or "could not convert keyframe to PNG")
+
+
+def _images(root: Path) -> list[Path]:
+    if not root.is_dir():
+        return []
+    return [
+        p for p in root.rglob("*")
+        if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
+    ]
+
+
+def _snapshot(root: Path) -> dict[Path, tuple[int, int]]:
+    result = {}
+    for p in _images(root):
+        try:
+            st = p.stat()
+            result[p.resolve()] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            pass
+    return result
+
+
+def _render_wangp(
+    engine: backends.WanGPCliBackend,
+    settings: dict[str, Any],
+    sid: str,
+    out: Path,
+    work: Path,
+) -> Path:
+    wgp = engine.wangp_dir / "wgp.py"
+    if not wgp.is_file():
+        raise RuntimeError("WanGP not found; run ./bootstrap.sh")
+    verify_wangp_model(engine.wangp_dir, str(settings["model_type"]))
+    generated = work / "generated"
+    generated.mkdir(parents=True, exist_ok=True)
+    logs = out / ".wangp"
+    logs.mkdir(parents=True, exist_ok=True)
+    queue = logs / f"{sid}.wangp.json"
+    queue.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    cmd = [engine.python_exe, str(wgp.resolve())]
+    profile = backends.mmgp_profile_for(engine.env)
+    if profile is not None:
+        cmd.extend(["--profile", profile])
+    cmd.extend(["--process", str(queue.resolve()), "--output-dir", str(generated.resolve())])
+    env = dict(engine.env) if engine.env is not None else dict(os.environ)
+    env.setdefault("PYTHONUNBUFFERED", "1")
+    if os.environ.get("OPSIS_ALLOW_COMPILE", "").strip() not in {"1", "true", "yes"}:
+        env.setdefault("TORCHINDUCTOR_CUDAGRAPHS", "0")
+        env.setdefault("TORCH_COMPILE_DISABLE", "1")
+    fallback_root = engine.wangp_dir / "outputs"
+    before = _snapshot(fallback_root)
+    captured: list[str] = []
+    stream = os.environ.get("OPSIS_QUIET", "").strip() not in {"1", "true", "yes"}
+    try:
+        proc = backends.run_in_process_group(
+            cmd,
+            cwd=str(engine.wangp_dir.resolve()),
+            env=env,
+            timeout=backends.shot_timeout_s(),
+            stream=stream,
+            capture=captured,
+            capture_t0=time.time(),
+        )
+    finally:
+        if captured:
+            (logs / f"{sid}.wangp.log").write_text(redact_text("\n".join(captured)) + "\n", encoding="utf-8")
+    log_text = "\n".join(captured)
+    unknown = backends.unknown_wangp_model(log_text)
+    if unknown is not None:
+        raise UnknownKeyframeModel(f"WanGP unknown model type: {unknown}")
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or log_text or f"WanGP exited with code {proc.returncode}")[-400:]
+        raise RuntimeError(redact_text(detail))
+    candidates = _images(generated)
+    if not candidates:
+        candidates = [
+            p for p in _images(fallback_root)
+            if before.get(p.resolve()) != (p.stat().st_mtime_ns, p.stat().st_size)
+        ]
+    if not candidates:
+        raise RuntimeError("WanGP finished but no keyframe image was found")
+    candidates.sort(key=lambda p: p.stat().st_mtime_ns, reverse=True)
+    return candidates[0]
+
+
+class UnknownKeyframeModel(RuntimeError):
+    pass
+
+
+def _mock_image(dest: Path, settings: dict[str, Any]) -> Path:
+    width, height = (int(x) for x in str(settings["resolution"]).split("x"))
+    # Keep mock generation fast while preserving the requested aspect ratio.
+    scale = min(1.0, 320 / max(width, height))
+    width = max(16, int(width * scale) // 2 * 2)
+    height = max(16, int(height * scale) // 2 * 2)
+    proc = subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error", "-nostdin",
+            "-f", "lavfi", "-i", f"testsrc2=size={width}x{height}:rate=1",
+            "-frames:v", "1", "-f", "image2", "-c:v", "png", str(dest),
+        ],
+        check=False, capture_output=True, text=True, timeout=60,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or "mock keyframe generation failed")
+    return dest
+
+
+def _record_location(storyboard_dir: Path, sid: str, path: Path) -> None:
+    """Make keyframes written to a custom --out-dir discoverable by opsis produce."""
+    index_path = storyboard_dir / LOCATION_INDEX
+    index = read_manifest(index_path)
+    locations = index.get("shots") if isinstance(index.get("shots"), dict) else {}
+    default = storyboard_dir / "keyframes" / f"{sid}.png"
+    if path.resolve() == default.resolve():
+        if sid not in locations:
+            return
+        locations.pop(sid, None)
+    else:
+        locations[sid] = relative_location(path, storyboard_dir)
+    if locations:
+        write_manifest({"shots": locations}, index_path)
+    elif index_path.exists():
+        index_path.unlink()
+
+
+def generate_keyframes(
+    storyboard_path: str | Path,
+    out_dir: str | Path | None = None,
+    *,
+    backend_name: str | None = None,
+    shot_ids: str | list[str] | None = None,
+    test_count: int | None = None,
+    persona: str | None = None,
+    look: str | None = None,
+    profile: str | None = None,
+    gpu: str | int | None = None,
+    overwrite: bool = False,
+    unload_ollama: bool = True,
+    ollama_url: str | None = None,
+    restore_ollama: bool = True,
+    max_attempts: int = 2,
+) -> tuple[dict[str, Any], int]:
+    from opsis.qa_loop import select_preview_shots
+    from opsis.storyboard import prepare_board
+
+    board_path = Path(storyboard_path)
+    storyboard_dir = board_path.resolve().parent
+    board = validate_storyboard(load_json(board_path))
+    board, persona_report = prepare_board(board, storyboard_dir=storyboard_dir, persona=persona, look=look)
+    selected, preview = select_preview_shots(board, test_count=test_count, shot_ids=shot_ids)
+    name = backend_name or "wangp-cli"
+    if name == "auto":
+        name = "wangp-cli"
+    if name not in {"mock", "wangp-cli"}:
+        raise ValueError("keyframes backend must be mock or wangp-cli")
+    out = Path(out_dir) if out_dir is not None else storyboard_dir / "keyframes"
+    out.mkdir(parents=True, exist_ok=True)
+    previous = read_manifest(out / "manifest.json")
+    prev_records = previous.get("keyframes") if isinstance(previous.get("keyframes"), dict) else {}
+
+    for shot in board["shots"]:
+        sid = str(shot["id"])
+        if Path(sid).name != sid or sid in {".", ".."}:
+            raise ValueError(f"invalid shot id: {sid}")
+
+    skipped: list[str] = []
+    pending: list[dict[str, Any]] = []
+    for shot in selected:
+        sid = str(shot["id"])
+        dest = out / f"{sid}.png"
+        if not overwrite and dest.is_file() and validate_keyframe(dest)[0]:
+            skipped.append(sid)
+        else:
+            pending.append(shot)
+
+    listing = ", ".join(str(s["id"]) for s in pending) if pending else "none"
+    print(
+        f"[opsis] reusing {len(skipped)} existing keyframe(s); generating {len(pending)} keyframe(s): {listing}",
+        file=sys.stderr, flush=True,
+    )
+
+    selection: dict[str, Any] = {}
+    engine: backends.WanGPCliBackend | None = None
+    if pending and name == "wangp-cli":
+        selection = resolve_selection(profile=profile, gpu=gpu, use_config=True)
+        engine = backends.WanGPCliBackend(env=apply_device_env(selection), work_dir=out)
+        if not (engine.wangp_dir / "wgp.py").is_file():
+            raise RuntimeError("WanGP not found; run ./bootstrap.sh")
+        for shot in pending:
+            info = shot.get("_opsis") or {}
+            model = IMAGE_EDIT_MODEL if (info.get("persona") or info.get("persona_requested")) else TEXT_TO_IMAGE_MODEL
+            verify_wangp_model(engine.wangp_dir, model)
+
+    records: dict[str, Any] = {}
+    for shot in board["shots"]:
+        sid = str(shot["id"])
+        dest = out / f"{sid}.png"
+        if sid in prev_records and isinstance(prev_records[sid], dict):
+            records[sid] = dict(prev_records[sid])
+        elif dest.is_file():
+            records[sid] = {"output": dest.name, "status": "passed"}
+
+    for sid in skipped:
+        dest = out / f"{sid}.png"
+        rec = dict(records.get(sid) or {})
+        rec.update({"output": dest.name, "status": "passed", "sha256": sha256_file(dest)})
+        rec.pop("error", None)
+        records[sid] = rec
+        _record_location(storyboard_dir, sid, dest)
+
+    def save(status: str, vram: dict[str, Any] | None = None, final: bool = False) -> dict[str, Any]:
+        failed = [
+            str(s["id"]) for s in board["shots"]
+            if (records.get(str(s["id"])) or {}).get("status") == "failed"
+        ]
+        outputs: dict[str, Any] = {}
+        for s in board["shots"]:
+            sid = str(s["id"])
+            dest = out / f"{sid}.png"
+            if dest.is_file():
+                outputs[dest.name] = {"sha256": sha256_file(dest), "bytes": dest.stat().st_size}
+        manifest = build_manifest(
+            status=status,
+            shipped=status == "passed",
+            attempts=[],
+            outputs=outputs,
+            backend=name,
+            profile=board.get("profile"),
+            next_actions=[
+                f"Regenerate failed keyframes: opsis keyframes {board_path.name} --shots {','.join(failed)} --overwrite"
+            ] if failed else [],
+            extra={
+                "kind": "keyframes",
+                "storyboard": relative_location(board_path, out),
+                "shot_order": [str(s["id"]) for s in board["shots"]],
+                "keyframes": records,
+                "failed_shots": failed,
+                "generated": generated_ids,
+                "skipped": skipped,
+                "preview": preview,
+                "personas": persona_report,
+                "vram": vram or {},
+            },
+        )
+        if final:
+            auto_contact_sheet(manifest, out, out, board=board)
+        write_manifest(manifest, out / "manifest.json")
+        return manifest
+
+    generated_ids: list[str] = []
+    run_failed: list[str] = []
+    strict = bool(selection.get("strict_ollama_handoff"))
+    handoff = bool(pending) and unload_ollama and name == "wangp-cli"
+    active_profile = profile or selection.get("profile") or board.get("profile")
+
+    with vram_handoff(enabled=handoff, base_url=ollama_url, restore=restore_ollama) as vram_report:
+        stop_unknown = False
+        for shot in pending:
+            sid = str(shot["id"])
+            dest = out / f"{sid}.png"
+            info = shot.get("_opsis") or {}
+            old = records.get(sid) or {}
+            generation = int(old.get("generation") or 0)
+            error = ""
+            success = False
+            settings: dict[str, Any] = {}
+            if stop_unknown:
+                error = "not rendered because WanGP reported an unknown model"
+            elif name == "wangp-cli" and (info.get("persona") or info.get("persona_requested")) and not info.get("face_sheet"):
+                error = (
+                    f"persona {info.get('persona_requested') or info.get('persona')} has no reference image; "
+                    "run opsis persona pull <name> or import the persona with its face sheet"
+                )
+            else:
+                for attempt in range(1, max_attempts + 1):
+                    if strict and handoff:
+                        unload_ollama_models(base_url=ollama_url)
+                    seed = int(shot.get("seed") or 0) + 9973 * (generation + attempt - 1)
+                    settings = keyframe_settings(shot, board, profile=str(active_profile) if active_profile else None, seed=seed)
+                    print(
+                        f"[opsis] keyframe {sid} (attempt {attempt}, {name}"
+                        + (f", model {settings['model_type']}" if name == "wangp-cli" else "")
+                        + ") ...",
+                        file=sys.stderr, flush=True,
+                    )
+                    try:
+                        with tempfile.TemporaryDirectory(prefix=".keyframe-", dir=str(out)) as tmp:
+                            work = Path(tmp)
+                            if name == "mock":
+                                source = _mock_image(work / "mock.png", settings)
+                            else:
+                                assert engine is not None
+                                source = _render_wangp(engine, settings, sid, out, work)
+                            converted = work / "converted.png"
+                            _convert_png(source, converted)
+                            ok, reason = validate_keyframe(converted)
+                            if not ok:
+                                raise RuntimeError(reason)
+                            os.replace(converted, dest)
+                        success = True
+                        break
+                    except UnknownKeyframeModel as exc:
+                        error = str(exc)
+                        stop_unknown = True
+                        break
+                    except subprocess.TimeoutExpired:
+                        error = "WanGP timed out while generating the keyframe"
+                    except (RuntimeError, OSError, ValueError) as exc:
+                        error = redact_text(str(exc))
+            if success:
+                generated_ids.append(sid)
+                records[sid] = {
+                    "output": dest.name,
+                    "status": "passed",
+                    "sha256": sha256_file(dest),
+                    "model_type": settings.get("model_type") if name == "wangp-cli" else "mock",
+                    "reference": "face_sheet" if settings.get("image_refs") else None,
+                    "seed": settings.get("seed"),
+                    "generation": generation + 1,
+                }
+                _record_location(storyboard_dir, sid, dest)
+            else:
+                run_failed.append(sid)
+                print(f"[opsis] {sid}: keyframe failed: {error}", file=sys.stderr, flush=True)
+                records[sid] = {
+                    "output": dest.name if dest.is_file() else None,
+                    "status": "failed",
+                    "error": error,
+                    "generation": generation + 1,
+                }
+            save("running")
+
+    vram = {
+        "unloaded": list(vram_report.get("unloaded") or []),
+        "reachable": vram_report.get("reachable"),
+        "skipped": bool(vram_report.get("skipped")),
+    }
+    any_failed = any((r or {}).get("status") == "failed" for r in records.values())
+    manifest = save("failed" if any_failed else "passed", vram=vram, final=True)
+    selected_failed = any(
+        (records.get(str(s["id"])) or {}).get("status") == "failed" for s in selected
+    )
+    return manifest, 3 if run_failed or selected_failed else 0

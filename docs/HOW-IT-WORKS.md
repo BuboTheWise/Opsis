@@ -6,6 +6,73 @@ Diagram source: [diagrams/pipeline.d2](diagrams/pipeline.d2). Regenerate with `d
 
 This is the plain-English tour of Opsis. You do not need to know how video models work to follow it. For commands and flags, see the [README](../README.md).
 
+## Four-step workflow
+
+Run these steps in order. Every render, assembly, and keyframe run automatically writes a labeled `contact-sheet.jpg`, so you can review all shots in one image.
+
+### Step 1 — Plan
+
+```fish
+opsis storyboard --audio track.mp3 --lyrics lyrics.txt --out shots.json
+opsis persona pull claudia
+```
+
+This creates `shots.json`. The persona download is only needed for a recurring character.
+
+### Step 2 — Draft + contact sheet
+
+```fish
+opsis produce shots.json --backend wangp-cli --audio track.mp3 --quality draft --out-dir runs/draft --allow-best-effort
+```
+
+Open `runs/draft/contact-sheet.jpg`. Each tile is labeled with its shot number; `FAIL` marks a shot that did not pass QA. Edit the prompts in `shots.json` for any shot that needs changing.
+
+### Step 3 — Keyframes + contact sheet
+
+```fish
+opsis keyframes shots.json --backend wangp-cli
+```
+
+This creates one scene still per shot in `keyframes/`, next to `shots.json`, plus `keyframes/contact-sheet.jpg`. Shots with a persona use that persona's reference image to keep the character consistent. Existing keyframes are skipped, so rerunning the command continues where it stopped. To regenerate specific stills:
+
+```fish
+opsis keyframes shots.json --shots 017,041 --overwrite
+```
+
+Use `opsis keyframes shots.json --test 3` to try the first three shots first.
+
+### Step 4 — Surgical rerender or full production cut
+
+To fix only some shots in an existing cut:
+
+```fish
+opsis produce shots.json --out-dir runs/draft --rerender 017,041
+```
+
+To render the full production cut into a new directory:
+
+```fish
+opsis produce shots.json --backend wangp-cli --audio track.mp3 --quality final --out-dir runs/final
+```
+
+`opsis produce` automatically uses the keyframes from Step 3: image-to-video for regular shots and InfiniteTalk for lip-sync shots.
+
+If a run stops or some shots fail, resume it:
+
+```fish
+opsis produce shots.json --out-dir runs/final --resume
+```
+
+`--resume` reuses passing clips and renders only missing or failed shots. `--rerender` renders only the listed shots and keeps all other clips. Both rebuild `final.mp4` on the storyboard timeline and refresh `contact-sheet.jpg`. Both remember the previous run's backend, quality, and audio unless you pass new values. If the previous run was a preview (`--test` or `--shots`), they keep that preview's set of shots.
+
+To rebuild a contact sheet at any time (CPU only):
+
+```fish
+opsis contact-sheet runs/draft
+```
+
+The target can be a renders directory, its `shots/` directory, a keyframes directory, or a single `.mp4` file. Options: `--out`, `--cols 4`, and `--tile-width 416`.
+
 ## The mental model: making a film
 
 Think of Opsis as a small film crew that works for you, all on your own computer:
@@ -35,6 +102,7 @@ The storyboard is a shot-by-shot script. For each shot it says when the shot sta
 Before the graphics card does any work, Opsis checks what each shot needs and gathers it:
 
 - **Character reference.** If a shot features a persona, Opsis writes that character's description and wardrobe into the shot's prompt. The persona face sheet is a multi-panel reference grid, so it is never handed to a video model as a starting picture; only a real per-shot keyframe (`shot-NNN.png`) is. Personas are stored in a local cache, so after the first download this works offline.
+- **Generated keyframes.** `opsis keyframes` uses WanGP's built-in Qwen image models to turn the character reference and each shot's description into a single scene picture. The next `opsis produce` finds these pictures automatically.
 - **Audio slicing.** If a shot is a singing close-up, Opsis cuts out just that shot's slice of the vocal track (or of the full song if no separate vocal track exists), so the lip-sync model hears only the part it has to match.
 - **Automatic fallback.** Some shots ask to animate a starting picture (image-to-video or lip-sync). If no per-shot keyframe exists, Opsis switches the shot to text-to-video with the full character and scene prompt instead of animating an empty black frame or a reference grid.
 

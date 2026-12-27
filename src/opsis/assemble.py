@@ -243,6 +243,8 @@ def assemble_video(
     backend: str = "mock",
     status: str = "passed",
     burn_lyrics: bool = False,
+    contact_sheet: bool = True,
+    failed_shots: list[str] | None = None,
 ) -> dict[str, Any]:
     board = validate_storyboard(storyboard)
     out = Path(out_path)
@@ -360,6 +362,12 @@ def assemble_video(
         extra={"assembled": True, "audio_muxed": audio is not None, "lyrics": lyrics_report},
     )
     mpath = Path(manifest_path) if manifest_path else out.with_name("manifest.json")
+    if contact_sheet:
+        from opsis.contact_sheet import auto_contact_sheet
+
+        if failed_shots:
+            manifest["failed_shots"] = list(failed_shots)
+        auto_contact_sheet(manifest, out, base, board=board, clips=clips)
     write_manifest(manifest, mpath)
     manifest["manifest_path"] = safe_relpath(mpath, base)
     return manifest

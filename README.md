@@ -35,6 +35,73 @@ opsis produce shots.json --out-dir runs/demo --backend mock --json
 
 `opsis produce` is the closed-loop default. It unloads Ollama, renders each shot, runs shot QA, re-seeds only the failed shots, records every attempt in `manifest.json`, and refuses to ship if any shot fails every attempt (exit code 3).
 
+## Four-step workflow
+
+Run these steps in order. Every render, assembly, and keyframe run automatically writes a labeled `contact-sheet.jpg`, so you can review all shots in one image.
+
+### Step 1 — Plan
+
+```fish
+opsis storyboard --audio track.mp3 --lyrics lyrics.txt --out shots.json
+opsis persona pull claudia
+```
+
+This creates `shots.json`. The persona download is only needed for a recurring character.
+
+### Step 2 — Draft + contact sheet
+
+```fish
+opsis produce shots.json --backend wangp-cli --audio track.mp3 --quality draft --out-dir runs/draft --allow-best-effort
+```
+
+Open `runs/draft/contact-sheet.jpg`. Each tile is labeled with its shot number; `FAIL` marks a shot that did not pass QA. Edit the prompts in `shots.json` for any shot that needs changing.
+
+### Step 3 — Keyframes + contact sheet
+
+```fish
+opsis keyframes shots.json --backend wangp-cli
+```
+
+This creates one scene still per shot in `keyframes/`, next to `shots.json`, plus `keyframes/contact-sheet.jpg`. Shots with a persona use that persona's reference image to keep the character consistent. Existing keyframes are skipped, so rerunning the command continues where it stopped. To regenerate specific stills:
+
+```fish
+opsis keyframes shots.json --shots 017,041 --overwrite
+```
+
+Use `opsis keyframes shots.json --test 3` to try the first three shots first.
+
+### Step 4 — Surgical rerender or full production cut
+
+To fix only some shots in an existing cut:
+
+```fish
+opsis produce shots.json --out-dir runs/draft --rerender 017,041
+```
+
+To render the full production cut into a new directory:
+
+```fish
+opsis produce shots.json --backend wangp-cli --audio track.mp3 --quality final --out-dir runs/final
+```
+
+`opsis produce` automatically uses the keyframes from Step 3: image-to-video for regular shots and InfiniteTalk for lip-sync shots.
+
+If a run stops or some shots fail, resume it:
+
+```fish
+opsis produce shots.json --out-dir runs/final --resume
+```
+
+`--resume` reuses passing clips and renders only missing or failed shots. `--rerender` renders only the listed shots and keeps all other clips. Both rebuild `final.mp4` on the storyboard timeline and refresh `contact-sheet.jpg`. Both remember the previous run's backend, quality, and audio unless you pass new values. If the previous run was a preview (`--test` or `--shots`), they keep that preview's set of shots.
+
+To rebuild a contact sheet at any time (CPU only):
+
+```fish
+opsis contact-sheet runs/draft
+```
+
+The target can be a renders directory, its `shots/` directory, a keyframes directory, or a single `.mp4` file. Options: `--out`, `--cols 4`, and `--tile-width 416`.
+
 ## Hardware profiles
 
 On GPU profiles the `.venv` is built with Python 3.11 (preferred) or 3.12, never 3.13 or newer, because PyTorch CUDA/ROCm wheels and WanGP's `taichi` dependency have no wheels for those versions. The installer looks for `python3.11`, then `python3.12`, then `uv` (which can download a standalone CPython 3.11), and installs `uv` itself if none of those exist. A `.venv` left over from Python 3.13+ is removed and recreated automatically. Set `OPSIS_PYTHON` to force a specific interpreter. If PyTorch or the WanGP requirements fail to install, `bootstrap.sh` exits non-zero and does not print `Ready.`
@@ -90,7 +157,7 @@ A BC-250 is a render host, not only a planner. `cpu-orchestrator` is the laptop 
 | 16 GB GPU | Drafts with offload | Wan 2.2 TI2V-5B, CPU offload enabled in WanGP |
 | 16 GB orchestrator | Plan only | Runs `opsis storyboard`, `opsis qa`, and `opsis assemble`, and dispatches `opsis produce` to the 24 GB host |
 
-Keyframe stills, when you want them, come from Apache 2.0 Qwen-Image or FLUX.1-schnell. Animate those stills with image-to-video rather than asking text-to-video for a whole song.
+Keyframe stills come from `opsis keyframes`, using the image models built into the pinned WanGP: `qwen_image_edit_plus2_20B` (Qwen Image Edit Plus 2511) for shots with a persona reference, and `qwen_image_2512_20B` (Qwen Image 2512) for shots without a persona. WanGP downloads these weights the first time they are used. No extra engine is needed.
 
 Clips are short on purpose: about 5–8 seconds at 24 fps, typically 832x480, then stitched on the beat grid.
 
@@ -181,7 +248,7 @@ Each exported `shot-NNN-aK.wangp.json` queue item now carries:
 
 - `prompt`: the composed prompt (identity, look, motion, acting beats).
 - `negative_prompt`: the merged negative prompt.
-- `image_start` (with `image_prompt_type: "S"`): the shot `keyframe` or `keyframe_image` if that file exists. A persona `face_sheet` is a multi-panel character reference sheet, so it is never used as a video start frame; when a shot has no per-shot keyframe, the attachments record `persona face_sheet is a multi-panel reference sheet; skipping as direct video image_start (generate per-shot keyframe first)`. If an image-to-video model (`i2v_2_2`) or a lip-sync shot (`infinitetalk`) ends up with no `image_start`, Opsis switches that shot to text-to-video (`t2v_2_2`) with the full composed prompt (persona identity, wardrobe, scene, motion and acting beats) instead of animating a black frame or a reference grid, logs `[opsis] <shot>: no scene keyframe on disk; falling back from <model> -> t2v_2_2`, and records `model_fallback` in the shot attachments. The fallback uses standard Wan 2.2 16 fps framing and carries no `image_refs`, `audio_guide`, `audio_prompt_type` or `video_prompt_type`. Hybrid `ti2v_2_2` already does text-to-video without a start image. Paths are absolute, because WanGP resolves relative media paths against its own folder.
+- `image_start` (with `image_prompt_type: "S"`): the shot `keyframe` or `keyframe_image` if that file exists; otherwise Opsis automatically looks for `<storyboard-dir>/keyframes/shot-NNN.png` and then `<storyboard-dir>/shot-NNN.png`. A persona `face_sheet` is a multi-panel character reference sheet, so it is never used as a video start frame; when a shot has no per-shot keyframe, the attachments record `persona face_sheet is a multi-panel reference sheet; skipping as direct video image_start (generate per-shot keyframe first)`. If an image-to-video model (`i2v_2_2`) or a lip-sync shot (`infinitetalk`) ends up with no `image_start`, Opsis switches that shot to text-to-video (`t2v_2_2`) with the full composed prompt (persona identity, wardrobe, scene, motion and acting beats) instead of animating a black frame or a reference grid, logs `[opsis] <shot>: no scene keyframe on disk; falling back from <model> -> t2v_2_2`, and records `model_fallback` in the shot attachments. The fallback uses standard Wan 2.2 16 fps framing and carries no `image_refs`, `audio_guide`, `audio_prompt_type` or `video_prompt_type`. Hybrid `ti2v_2_2` already does text-to-video without a start image. Paths are absolute, because WanGP resolves relative media paths against its own folder.
 - `audio_guide` (with `audio_prompt_type: "A"`) for `s2v` lip-sync shots: the vocal stem (storyboard `vocal_stem`, or the `--audio` master if the stem is missing) sliced from `start_s` to `end_s` into `<out-dir>/audio-slices/shot-NNN.wav`.
 
 WanGP model types: `wan2.2-i2v-a14b` -> `i2v_2_2`, `wan2.2-t2v-a14b` -> `t2v_2_2`, `wan2.2-ti2v-5b` -> `ti2v_2_2`. The pinned WanGP does not include Wan 2.2 S2V, so existing storyboards that request `wan2.2-s2v-14b` render with InfiniteTalk single speaker (`infinitetalk`). For these shots the per-shot keyframe is sent as `image_refs` (a list) with `video_prompt_type: "KI"` and `image_prompt_type: ""`; the audio stays in `audio_guide` with `audio_prompt_type: "A"`. Both a portrait and audio are required. InfiniteTalk renders at 25 fps in 81-frame sliding windows with 9-frame overlap, at the usual draft resolution of 832x480. Its first run downloads the Wan 2.1 I2V 480p 14B base, the InfiniteTalk module, and the `chinese-wav2vec2-base` audio encoder.

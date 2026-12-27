@@ -235,6 +235,16 @@ def wangp_settings_for_shot(shot: dict[str, Any], board: dict[str, Any], quality
     fps, frames = wangp_frame_plan(shot, board, quality)
     width, height = wangp_resolution_for(board, quality)
     model_type = wangp_model_type_for(shot)
+    discovered_image = (shot.get("_attachments") or {}).get("image_start")
+    if discovered_image and model_type == "t2v_2_2":
+        # A per-shot keyframe turns a text-to-video shot into an image-driven shot.
+        if is_lipsync_shot(shot):
+            model_type = "infinitetalk"
+            shot = dict(shot)
+            shot["model"] = "wan2.2-s2v-14b"
+            fps, frames = wangp_frame_plan(shot, board, quality)
+        else:
+            model_type = "i2v_2_2"
     prompt = shot.get("composed_prompt") or shot.get("motion_prompt") or shot.get("keyframe_prompt") or ""
     settings: dict[str, Any] = {
         "model_type": model_type,
@@ -320,6 +330,13 @@ def wangp_qa_expectations(shot: dict[str, Any], board: dict[str, Any], quality: 
     storyboard resolution and fps afterwards.
     """
     fallback = (shot.get("_attachment_notes") or {}).get("model_fallback") or {}
+    if (
+        (shot.get("_attachments") or {}).get("image_start")
+        and wangp_model_type_for(shot) == "t2v_2_2"
+        and is_lipsync_shot(shot)
+    ):
+        shot = dict(shot)
+        shot["model"] = "wan2.2-s2v-14b"
     if fallback.get("to") == "t2v_2_2":
         # The clip was rendered by the T2V fallback, so expect Wan 2.2 16 fps framing.
         shot = dict(shot)
@@ -412,6 +429,39 @@ def attach_shot_media(
             warnings.append(f"{key} not found on disk: {Path(str(shot.get(key))).name}")
     info = shot.get("_opsis") or {}
     persona_active = bool(info.get("persona"))
+    face_sheet = Path(str(info["face_sheet"])).resolve() if info.get("face_sheet") else None
+    if image is not None and face_sheet is not None and Path(image).resolve() == face_sheet:
+        warnings.append("explicit keyframe is the persona face_sheet; skipping it as a video start frame")
+        image = None
+        notes["image_start_source"] = None
+    if image is None:
+        story_dir = info.get("storyboard_dir") or board.get("_storyboard_dir")
+        if story_dir:
+            base = Path(story_dir)
+            sid = str(shot["id"])
+            candidates: list[tuple[Path, str]] = []
+            index = base / ".opsis-keyframes.json"
+            if index.is_file():
+                try:
+                    locations = json.loads(index.read_text(encoding="utf-8")).get("shots") or {}
+                    custom = locations.get(sid) if isinstance(locations, dict) else None
+                    if isinstance(custom, str) and custom:
+                        custom_path = Path(custom)
+                        candidates.append((custom_path if custom_path.is_absolute() else base / custom_path, "custom keyframes"))
+                except (OSError, ValueError, AttributeError):
+                    pass
+            candidates.extend([
+                (base / "keyframes" / f"{sid}.png", "auto keyframes"),
+                (base / f"{sid}.png", "auto storyboard"),
+            ])
+            for candidate, label in candidates:
+                if candidate.is_file() and candidate.stat().st_size > 0:
+                    if face_sheet is not None and candidate.resolve() == face_sheet:
+                        continue
+                    image = candidate.resolve()
+                    notes["image_start_source"] = label
+                    warnings = [w for w in warnings if not w.startswith(("keyframe not found", "keyframe_image not found"))]
+                    break
     if image is None and persona_active and info.get("face_sheet"):
         warnings.append(
             "persona face_sheet is a multi-panel reference sheet; skipping as direct "

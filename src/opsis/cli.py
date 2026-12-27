@@ -190,6 +190,15 @@ def cmd_produce(args: argparse.Namespace) -> int:
             _print(payload, args.json)
             return 2
         resolved_out_dir = Path(args.out_dir) if args.out_dir else (Path(storyboard).resolve().parent / "renders")
+        if (args.resume or args.rerender is not None) and not args.backend:
+            # Continue with the backend that made the existing clips.
+            from opsis.contact_sheet import read_manifest
+
+            doc = load_json(Path(args.input))
+            is_job = isinstance(doc, dict) and doc.get("schema") == "opsis-job/1"
+            previous = read_manifest(resolved_out_dir / "manifest.json")
+            if not is_job and previous.get("backend") in {"mock", "wangp-cli", "wangp-mcp", "comfyui"}:
+                backend = str(previous["backend"])
         manifest, code = produce(
             storyboard,
             resolved_out_dir,
@@ -208,6 +217,8 @@ def cmd_produce(args: argparse.Namespace) -> int:
             look=args.look,
             burn_lyrics=args.burn_lyrics,
             quality=args.quality,
+            rerender=args.rerender,
+            resume=args.resume,
         )
     except HardwareError as exc:
         payload = {"ok": False, "error": str(exc), "next_actions": ["Run opsis profiles and pass a detected --gpu index."]}
@@ -226,6 +237,8 @@ def cmd_produce(args: argparse.Namespace) -> int:
         _print(payload, args.json)
         return 2
     _print(manifest, args.json)
+    if not args.json and (manifest.get("outputs") or {}).get("contact_sheet"):
+        print(f"[opsis] contact sheet -> {(resolved_out_dir / manifest['outputs']['contact_sheet']).resolve()}", file=sys.stderr)
     if not args.json:
         out_abs = resolved_out_dir.resolve()
         final_video = (manifest.get("outputs") or {}).get("video")
@@ -305,6 +318,7 @@ def select_assembly_clips(
     sources: dict[str, str] = {}
     passed: dict[str, str] = {}
     last_recorded: dict[str, str] = {}
+    authoritative: dict[str, Any] = {}
     manifest_dir = clips_dir
     manifest_in = _find_produce_manifest(clips_dir)
     if manifest_in is not None:
@@ -312,6 +326,8 @@ def select_assembly_clips(
         man = load_json(manifest_in)
         if man.get("status") == "failed" and not allow_best_effort:
             return {}, {}, "produce manifest status is failed"
+        if isinstance(man.get("selected_clips"), dict):
+            authoritative = man["selected_clips"]
         for attempt in man.get("attempts") or []:
             sid = attempt.get("shot_id")
             output = attempt.get("output")
@@ -322,6 +338,13 @@ def select_assembly_clips(
                 passed[sid] = output
     for shot in board["shots"]:
         sid = shot["id"]
+        if sid in authoritative:
+            entry = authoritative[sid] or {}
+            found = _resolve_manifest_output(str(entry["output"]), clips_dir, manifest_dir) if entry.get("output") else None
+            if found is not None:
+                clips[sid] = found
+                sources[sid] = "manifest:passed" if entry.get("status") == "passed" else "manifest:last-attempt"
+            continue
         if sid in passed:
             found = _resolve_manifest_output(passed[sid], clips_dir, manifest_dir)
             if found is not None:
@@ -358,6 +381,16 @@ def cmd_assemble(args: argparse.Namespace) -> int:
             }
             _print(payload, args.json)
             return 3
+        from opsis.contact_sheet import read_manifest, relative_location
+        from opsis.provenance import write_manifest
+
+        source_manifest_path = _find_produce_manifest(clips_dir)
+        source_manifest = read_manifest(source_manifest_path)
+        failed = [
+            sid for sid, source in sources.items()
+            if source == "manifest:last-attempt"
+        ]
+        target_manifest = Path(args.manifest) if args.manifest else Path(args.out).with_name("manifest.json")
         manifest = assemble_video(
             board,
             clips,
@@ -365,17 +398,113 @@ def cmd_assemble(args: argparse.Namespace) -> int:
             audio=args.audio,
             manifest_path=args.manifest,
             burn_lyrics=args.burn_lyrics,
+            failed_shots=failed,
+            status="best_effort" if failed else "passed",
         )
         manifest["clip_sources"] = {
             sid: {"clip": safe_relpath(path, clips_dir if clips_dir in path.parents else path.parent), "source": sources.get(sid)}
             for sid, path in clips.items()
         }
+        # Keep the production record when assembly rewrites the same manifest,
+        # so a later --resume or --rerender still knows which clips won.
+        if source_manifest_path is not None and source_manifest_path.resolve() == target_manifest.resolve():
+            for key in (
+                "attempts", "previous_attempts", "selected_clips", "preview", "quality",
+                "burn_lyrics", "allow_best_effort", "run_settings", "attachments",
+                "backend", "personas", "metrics",
+            ):
+                if key in source_manifest:
+                    manifest[key] = source_manifest[key]
+            manifest["storyboard"] = relative_location(Path(args.storyboard), target_manifest.parent)
+            manifest["shot_order"] = [str(shot["id"]) for shot in board["shots"]]
+            write_manifest({k: v for k, v in manifest.items() if k != "manifest_path"}, target_manifest)
     except (SchemaError, FileNotFoundError, RuntimeError, OSError, ValueError) as exc:
         payload = {"ok": False, "error": str(exc), "next_actions": ["Pass --clips-dir with one passing clip per shot."]}
         _print(payload, args.json)
         return 2
     _print(manifest, args.json)
     return 0
+
+
+def cmd_contact_sheet(args: argparse.Namespace) -> int:
+    from opsis.contact_sheet import _layout, make_contact_sheet, read_manifest
+    from opsis.provenance import safe_relpath, write_manifest
+
+    try:
+        target = Path(args.target)
+        dest = make_contact_sheet(
+            target,
+            out=args.out,
+            cols=args.cols,
+            tile_width=args.tile_width,
+            storyboard=args.storyboard,
+        )
+        manifest_path = None
+        if target.is_dir():
+            _, _, manifest_path = _layout(target)
+        else:
+            candidate = target.parent / "manifest.json"
+            if candidate.is_file() and target.name == "final.mp4":
+                manifest_path = candidate
+        if manifest_path is not None:
+            manifest = read_manifest(manifest_path)
+            if manifest:
+                outputs = manifest.setdefault("outputs", {})
+                if isinstance(outputs, dict):
+                    outputs["contact_sheet"] = safe_relpath(dest, manifest_path.parent)
+                    manifest.pop("contact_sheet_warning", None)
+                    write_manifest(manifest, manifest_path)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        _print({"ok": False, "error": str(exc), "next_actions": ["Pass a renders directory, a keyframes directory, or an .mp4 file."]}, args.json)
+        return 2
+    payload = {"ok": True, "contact_sheet": str(dest), "text": f"[opsis] contact sheet -> {dest}"}
+    _print(payload if not args.json else {"ok": True, "contact_sheet": str(dest)}, args.json)
+    return 0
+
+
+def cmd_keyframes(args: argparse.Namespace) -> int:
+    from opsis.keyframes import generate_keyframes
+
+    try:
+        storyboard, _, _, _ = _resolve_produce_inputs(args) if _is_job(args.input) else (Path(args.input), "", 0, None)
+        out = Path(args.out_dir) if args.out_dir else Path(storyboard).resolve().parent / "keyframes"
+        manifest, code = generate_keyframes(
+            storyboard,
+            out,
+            backend_name=args.backend,
+            shot_ids=args.shots,
+            test_count=args.test,
+            persona=args.persona,
+            look=args.look,
+            profile=args.profile,
+            gpu=args.gpu,
+            overwrite=args.overwrite,
+            unload_ollama=not args.no_unload_ollama,
+            ollama_url=args.ollama_url,
+            restore_ollama=not args.no_restore_ollama,
+        )
+    except HardwareError as exc:
+        _print({"ok": False, "error": str(exc), "next_actions": ["Run opsis profiles and pass a detected --gpu index."]}, args.json)
+        return 2
+    except (SchemaError, PersonaError, ValueError, OSError, RuntimeError) as exc:
+        _print({"ok": False, "error": str(exc), "next_actions": ["Check the storyboard and WanGP installation, then rerun opsis keyframes."]}, args.json)
+        return 2
+    if args.json:
+        _print(manifest, True)
+    else:
+        print(
+            f"[opsis] keyframes: {len(manifest.get('generated') or [])} generated, "
+            f"{len(manifest.get('skipped') or [])} reused, "
+            f"{len(manifest.get('failed_shots') or [])} failed -> {out}"
+        )
+        if (manifest.get("outputs") or {}).get("contact_sheet"):
+            print(f"[opsis] contact sheet -> {out / 'contact-sheet.jpg'}")
+    return code
+
+
+def _is_job(path: str) -> bool:
+    doc = load_json(Path(path))
+    return isinstance(doc, dict) and doc.get("schema") == "opsis-job/1"
 
 
 def cmd_persona(args: argparse.Namespace) -> int:
@@ -604,14 +733,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--persona", default=None, help="Persona id or path; overrides the storyboard persona")
     p.add_argument("--look", default=None, help="Look name used as the default wardrobe; per-shot look/wardrobe still wins")
+    p.add_argument(
+        "--rerender",
+        default=None,
+        metavar="IDS",
+        help="Re-render only these shot ids (for example 017,037) and reassemble the full video",
+    )
+    p.add_argument(
+        "--resume",
+        action="store_true",
+        help="Reuse passing clips and render only missing or failed shots, then reassemble",
+    )
     p.add_argument("--burn-lyrics", action="store_true", help="Burn lyric subtitles into the assembled video")
     p.add_argument(
         "--quality",
         choices=["draft", "fast", "final"],
-        default="final",
+        default=None,
         help=(
             "WanGP render preset. draft: 832x480, 12 steps, 16 fps, max ~5 s (quick smoke test). "
-            "fast: 832x480, 20 steps, 16 fps. final (default): storyboard resolution, 25 steps, 16 fps."
+            "fast: 832x480, 20 steps, 16 fps. final (default): storyboard resolution, 25 steps, 16 fps. "
+            "--resume and --rerender reuse the previous run's quality unless this is set."
         ),
     )
     p.add_argument("--json", action="store_true")
@@ -653,6 +794,33 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default=None, help="leaderboard: output file (default: SCORECARD.md beside results/)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_score)
+
+    p = sub.add_parser("contact-sheet", help="Make a labeled JPEG contact sheet from renders, keyframes, or a video")
+    p.add_argument("target", help="Renders directory, its shots/ directory, a keyframes directory, or an .mp4 file")
+    p.add_argument("--out", default=None, help="Output JPEG (default: contact-sheet.jpg in the target directory)")
+    p.add_argument("--cols", type=int, default=4, help="Tiles per row (default 4)")
+    p.add_argument("--tile-width", type=int, default=416, help="Width of each tile in pixels (default 416)")
+    p.add_argument("--storyboard", default=None, help="Optional shots.json for shot order")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_contact_sheet)
+
+    p = sub.add_parser("keyframes", help="Generate one scene still per shot and a contact sheet")
+    p.add_argument("input", help="shots.json or an opsis-job/1 file")
+    p.add_argument("--out-dir", default=None, help="Output directory (default: <storyboard-dir>/keyframes)")
+    p.add_argument("--backend", default="wangp-cli", choices=["auto", "mock", "wangp-cli"])
+    p.add_argument("--shots", default=None, metavar="IDS", help="Comma-separated shot ids, for example 017,041")
+    p.add_argument("--test", nargs="?", const=3, default=None, type=_positive_int, metavar="N",
+                   help="Generate only the first N keyframes (default 3)")
+    p.add_argument("--persona", default=None, help="Persona id or path; overrides the storyboard persona")
+    p.add_argument("--look", default=None, help="Look name used as the default wardrobe")
+    p.add_argument("--profile", default=None)
+    p.add_argument("--gpu", default=None)
+    p.add_argument("--overwrite", action="store_true", help="Regenerate existing keyframes (default: skip them)")
+    p.add_argument("--ollama-url")
+    p.add_argument("--no-unload-ollama", action="store_true")
+    p.add_argument("--no-restore-ollama", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_keyframes)
 
     p = sub.add_parser("assemble", help="Trim, concatenate, mux audio, and strip metadata")
     p.add_argument("--storyboard", required=True)

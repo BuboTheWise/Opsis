@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -13,7 +15,7 @@ from opsis.assemble import assemble_video, slice_preview_audio
 from opsis.backends import VideoBackend, WanGPCliBackend, get_backend, normalize_quality, unknown_wangp_model, wangp_qa_expectations
 from opsis.hardware import HardwareError, apply_device_env, resolve_selection
 from opsis.vram import unload_ollama_models
-from opsis.provenance import build_manifest, safe_relpath, sha256_file, write_manifest
+from opsis.provenance import build_manifest, redact_text, safe_relpath, sha256_file, write_manifest
 from opsis.qa import evaluate_shot
 from opsis.provenance import utc_now
 from opsis.schema import load_json, validate_storyboard
@@ -160,11 +162,30 @@ def produce(
     look: str | None = None,
     burn_lyrics: bool = False,
     quality: str | None = None,
+    rerender: str | list[str] | None = None,
+    resume: bool = False,
 ) -> tuple[dict[str, Any], int]:
     from opsis.storyboard import prepare_board
+    from opsis.contact_sheet import auto_contact_sheet, read_manifest, relative_location
+    from opsis.reuse import cache_audio, existing_clip, last_attempt_number, restore_audio
 
-    quality = normalize_quality(quality)
+    out = Path(out_dir)
     board_path = Path(storyboard_path)
+    incremental = bool(resume or rerender is not None)
+    previous = read_manifest(out / "manifest.json") if incremental else {}
+    prev_settings = previous.get("run_settings") if isinstance(previous.get("run_settings"), dict) else {}
+    if incremental:
+        if quality is None and previous.get("quality"):
+            quality = str(previous["quality"])
+        if persona is None and prev_settings.get("persona"):
+            persona = prev_settings["persona"]
+        if look is None and prev_settings.get("look"):
+            look = prev_settings["look"]
+        burn_lyrics = burn_lyrics or bool(previous.get("burn_lyrics"))
+        if rerender is not None and previous.get("allow_best_effort"):
+            # Keep untouched best-effort shots from the previous cut.
+            allow_best_effort = True
+    quality = normalize_quality(quality)
     board = validate_storyboard(load_json(board_path))
     board, persona_report = prepare_board(
         board,
@@ -172,12 +193,63 @@ def produce(
         persona=persona,
         look=look,
     )
+    forced: set[str] = set()
+    if rerender is not None:
+        if test_count is not None or shot_ids:
+            raise ShotSelectionError("--rerender cannot be used together with --test or --shots")
+        try:
+            chosen_rerender, _ = select_preview_shots(board, shot_ids=rerender if rerender else ",")
+        except ShotSelectionError as exc:
+            raise ShotSelectionError(str(exc).replace("--shots", "--rerender")) from exc
+        forced = {str(shot["id"]) for shot in chosen_rerender}
+
     selected_shots, preview = select_preview_shots(board, test_count=test_count, shot_ids=shot_ids)
+    prev_preview = previous.get("preview") if incremental else None
+    if incremental and test_count is None and not shot_ids and isinstance(prev_preview, dict):
+        prev_ids = [str(x) for x in prev_preview.get("shot_ids") or []]
+        available = {str(shot["id"]) for shot in board["shots"]}
+        if prev_ids and set(prev_ids) <= available and forced <= set(prev_ids):
+            selected_shots = [shot for shot in board["shots"] if str(shot["id"]) in set(prev_ids)]
+            preview = copy.deepcopy(prev_preview)
+
     render_board = copy.deepcopy(board)
     render_board["shots"] = selected_shots
-    out = Path(out_dir)
     shots_dir = out / "shots"
     shots_dir.mkdir(parents=True, exist_ok=True)
+
+    audio_already_sliced = False
+    if incremental and audio is None:
+        audio, audio_already_sliced = restore_audio(previous, board, board_path, out)
+
+    reused: dict[str, tuple[Path, str]] = {}
+    render_ids: list[str] = []
+    missing_other: list[str] = []
+    if incremental:
+        for shot in selected_shots:
+            sid = str(shot["id"])
+            if sid in forced:
+                render_ids.append(sid)
+                continue
+            clip, clip_status = existing_clip(previous, out, shot, board)
+            if resume:
+                if clip is not None and clip_status == "passed":
+                    reused[sid] = (clip, clip_status)
+                else:
+                    render_ids.append(sid)
+            else:
+                # Surgical rerender: keep every other existing clip, including best-effort takes.
+                if clip is not None:
+                    reused[sid] = (clip, clip_status)
+                else:
+                    missing_other.append(sid)
+        listing = ", ".join(render_ids) if render_ids else "none"
+        print(
+            f"[opsis] reusing {len(reused)} existing shot(s); rendering {len(render_ids)} shot(s): {listing}",
+            file=sys.stderr,
+            flush=True,
+        )
+    else:
+        render_ids = [str(shot["id"]) for shot in selected_shots]
     try:
         selection = resolve_selection(profile=profile, gpu=gpu, use_config=True)
     except HardwareError:
@@ -209,13 +281,148 @@ def produce(
     failed_shots: list[str] = []
     next_actions: list[str] = []
 
-    with vram_handoff(enabled=unload_ollama, base_url=ollama_url, restore=restore_ollama) as vram_report:
+    previous_attempts: list[dict[str, Any]] = []
+    offsets: dict[str, int] = {}
+    if incremental:
+        render_set = set(render_ids)
+        for a in previous.get("attempts") or []:
+            if not isinstance(a, dict):
+                continue
+            sid = str(a.get("shot_id"))
+            if sid in reused:
+                attempts.append(copy.deepcopy(a))
+        for sid in render_ids:
+            offsets[sid] = last_attempt_number(previous, shots_dir, sid)
+        previous_attempts = [
+            copy.deepcopy(a) for a in (previous.get("previous_attempts") or [])
+            if isinstance(a, dict)
+        ] + [
+            copy.deepcopy(a) for a in (previous.get("attempts") or [])
+            if isinstance(a, dict) and str(a.get("shot_id")) in render_set
+        ]
+        for sid, (clip, clip_status) in reused.items():
+            old_notes = (previous.get("attachments") or {}).get(sid)
+            if isinstance(old_notes, dict):
+                attachment_log[sid] = copy.deepcopy(old_notes)
+            chosen[sid] = clip
+            if clip_status != "passed":
+                failed_shots.append(sid)
+                if not allow_best_effort:
+                    chosen.pop(sid, None)
+        for sid in missing_other:
+            failed_shots.append(sid)
+            next_actions.append(f"Shot {sid} has no clip. Run opsis produce with --resume to render missing shots.")
+        for sid in reused:
+            if not any(a.get("shot_id") == sid for a in attempts):
+                clip, clip_status = reused[sid]
+                m = re.search(r"-a(\d+)\.mp4$", clip.name)
+                attempts.append({
+                    "shot_id": sid,
+                    "attempt": int(m.group(1)) if m else 1,
+                    "seed": 0,
+                    "status": "passed" if clip_status == "passed" else "failed",
+                    "failure_codes": [],
+                    "hints": [],
+                    "output": safe_relpath(clip, out),
+                    "sha256": sha256_file(clip),
+                    "backend_detail": "reused existing clip",
+                })
+
+    audio_settings = cache_audio(audio, out)
+    run_settings = {
+        **audio_settings,
+        "persona": redact_text(persona) if persona else None,
+        "look": look,
+    }
+
+    hash_cache: dict[tuple[str, int, int], str] = {}
+
+    def cached_hash(clip: Path) -> str:
+        st = Path(clip).stat()
+        key = (str(Path(clip).resolve()), st.st_mtime_ns, st.st_size)
+        if key not in hash_cache:
+            hash_cache[key] = sha256_file(clip)
+        return hash_cache[key]
+
+    def selected_records() -> dict[str, Any]:
+        records: dict[str, Any] = {}
+        for shot in render_board["shots"]:
+            sid = str(shot["id"])
+            clip = chosen.get(sid)
+            if clip is None:
+                # Keep the last failed take visible for review, without shipping it.
+                for a in reversed(attempts):
+                    if a.get("shot_id") == sid and a.get("output") and (out / str(a["output"])).is_file():
+                        clip = out / str(a["output"])
+                        break
+            records[sid] = {
+                "output": safe_relpath(clip, out) if clip is not None else None,
+                "status": "passed" if clip is not None and sid not in failed_shots else ("failed" if clip is not None else "missing"),
+                "sha256": cached_hash(clip) if clip is not None and Path(clip).is_file() else None,
+            }
+        return records
+
+    def checkpoint() -> None:
+        # Persist completed shots so --resume can continue after an interruption.
+        try:
+            completed = set(checkpoint_done)
+            data = {
+                "schema": "opsis-manifest/1",
+                "status": "running",
+                "shipped": False,
+                "backend": engine.name,
+                "attempts": [a for a in attempts if str(a.get("shot_id")) in completed],
+                "previous_attempts": previous_attempts,
+                "outputs": {},
+                "preview": preview,
+                "quality": quality,
+                "burn_lyrics": bool(burn_lyrics),
+                "allow_best_effort": allow_best_effort,
+                "run_settings": run_settings,
+                "storyboard": relative_location(board_path, out),
+                "shot_order": [str(shot["id"]) for shot in board["shots"]],
+                "attachments": attachment_log,
+                "selected_clips": {
+                    sid: rec for sid, rec in selected_records().items() if sid in completed
+                },
+                "failed_shots": list(failed_shots),
+            }
+            # Preserve not-yet-processed shots from the previous run.
+            if incremental:
+                for a in previous.get("attempts") or []:
+                    if isinstance(a, dict) and str(a.get("shot_id")) not in completed:
+                        sid = str(a.get("shot_id"))
+                        if sid in forced and any(
+                            x.get("shot_id") == sid for x in attempts if str(x.get("shot_id")) in completed
+                        ):
+                            continue
+                        data["attempts"].append(copy.deepcopy(a))
+                for sid, rec in (previous.get("selected_clips") or {}).items():
+                    if sid not in completed:
+                        data["selected_clips"][sid] = rec
+            write_manifest(json.loads(redact_text(json.dumps(data))), out / "manifest.json")
+        except Exception:  # noqa: BLE001 - checkpointing must not break rendering
+            pass
+
+    checkpoint_done: set[str] = set(reused)
+    if incremental:
+        checkpoint()
+
+    handoff_enabled = unload_ollama and (bool(render_ids) or not incremental)
+    with vram_handoff(enabled=handoff_enabled, base_url=ollama_url, restore=restore_ollama) as vram_report:
         for original in render_board["shots"]:
+            if str(original["id"]) not in set(render_ids):
+                continue
             shot = copy.deepcopy(original)
             passed_path: Path | None = None
             best_path: Path | None = None
             unknown_model: str | None = None
-            for attempt in range(1, max_attempts + 1):
+            offset = offsets.get(str(original["id"]), 0)
+            if offset:
+                # A new take should differ from the take the user wants to replace.
+                shot["seed"] = int(shot.get("seed") or 0) + 9973 * offset
+            for local_attempt in range(1, max_attempts + 1):
+                attempt = offset + local_attempt
                 if strict_handoff and unload_ollama:
                     unload_ollama_models(base_url=ollama_url)
                 clip = shots_dir / f"{shot['id']}-a{attempt}.mp4"
@@ -312,7 +519,7 @@ def produce(
                         flush=True,
                     )
                     break
-                shot = _adjust_failed_shot(shot, attempt, list(qa.get("failure_codes") or []))
+                shot = _adjust_failed_shot(shot, local_attempt, list(qa.get("failure_codes") or []))
 
             if passed_path is not None:
                 chosen[original["id"]] = passed_path
@@ -330,6 +537,12 @@ def produce(
                         f"Shot {original['id']} failed QA after {max_attempts} attempts. "
                         "Revise its keyframe or motion prompt, then rerun opsis produce."
                     )
+            checkpoint_done.add(str(original["id"]))
+            checkpoint()
+
+    order = {str(shot["id"]): i for i, shot in enumerate(board["shots"])}
+    attempts.sort(key=lambda a: order.get(str(a.get("shot_id")), len(order)))
+    failed_shots.sort(key=lambda sid: order.get(str(sid), len(order)))
 
     shipped = False
     status = "passed"
@@ -347,7 +560,7 @@ def produce(
         next_actions.append("Best-effort assembly includes shots that never passed QA. Review before publishing.")
     if (not failed_shots or allow_best_effort) and assemble and len(chosen) == len(render_board["shots"]):
         preview_audio = audio
-        if preview is not None and audio is not None:
+        if preview is not None and audio is not None and not audio_already_sliced:
             preview_audio = slice_preview_audio(
                 audio,
                 render_board["shots"],
@@ -365,6 +578,7 @@ def produce(
             backend=engine.name,
             status=status,
             burn_lyrics=burn_lyrics,
+            contact_sheet=False,
         )
         shipped = status == "passed" or (status == "best_effort")
         outputs = assembled.get("outputs") or {}
@@ -395,6 +609,10 @@ def produce(
             "attachments": attachment_log,
             "burn_lyrics": bool(burn_lyrics),
             "quality": quality,
+            "storyboard": relative_location(board_path, out),
+            "shot_order": [str(shot["id"]) for shot in board["shots"]],
+            "selected_clips": selected_records(),
+            "run_settings": run_settings,
             "lyrics": lyrics_report or {"requested": bool(burn_lyrics), "burned": False},
             "hardware_selection": {
                 "profile": selection.get("profile"),
@@ -404,8 +622,17 @@ def produce(
             },
         },
     )
+    if incremental:
+        manifest["incremental"] = {
+            "mode": "resume+rerender" if resume and rerender is not None else ("rerender" if rerender is not None else "resume"),
+            "reused": [str(s["id"]) for s in selected_shots if str(s["id"]) in reused],
+            "rendered": list(render_ids),
+        }
+        if previous_attempts:
+            manifest["previous_attempts"] = json.loads(redact_text(json.dumps(previous_attempts)))
     if failed_shots and not allow_best_effort:
         manifest["shipped"] = False
+    auto_contact_sheet(manifest, out, out, board=board)
     if metrics_enabled and metrics_snapshot is not None:
         try:
             from opsis.metrics import METRICS_SCHEMA, write_local_metrics

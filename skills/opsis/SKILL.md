@@ -1,6 +1,6 @@
 ---
 name: opsis
-description: Drive the Opsis local video CLI (doctor, profiles, storyboard, qa, produce, assemble). Bootstrap autodetects NVIDIA, discrete AMD ROCm, and BC-250 GPUs, with --profile and --gpu overrides.
+description: Drive the Opsis local video CLI (doctor, profiles, storyboard, keyframes, contact-sheet, qa, produce, assemble). Bootstrap autodetects NVIDIA, discrete AMD ROCm, and BC-250 GPUs, with --profile and --gpu overrides.
 ---
 
 # Opsis Skill
@@ -9,11 +9,21 @@ Use the high-level `opsis` verbs with `--json`. Do not invent ffmpeg filter grap
 
 ## Default workflow
 
-1. `opsis doctor --json` and, if needed, `opsis profiles --json`
-2. `opsis storyboard --melos-manifest manifest.json --out shots.json --json`
-3. `opsis produce shots.json --out-dir runs/job --backend wangp-cli --json`
-4. If produce exits 3, read `next_actions` and `attempts`, fix only the failed shots, and rerun `opsis produce`. Never ship a failed manifest.
-5. If you assembled separately: `opsis assemble --storyboard shots.json --clips-dir runs/job --audio track.mp3 --out final.mp4 --json`
+Run `opsis doctor --json` first if setup needs checking. Then follow four steps. Show the user the `contact-sheet.jpg` after steps 2, 3, and 4.
+
+1. **Plan:** `opsis storyboard --melos-manifest manifest.json --out shots.json --json` (or `--audio track.mp3`). For a recurring character: `opsis persona pull claudia`.
+2. **Draft + contact sheet:** `opsis produce shots.json --out-dir runs/draft --backend wangp-cli --audio track.mp3 --quality draft --allow-best-effort --json`. Review `runs/draft/contact-sheet.jpg`.
+3. **Keyframes + contact sheet:** `opsis keyframes shots.json --backend wangp-cli --json`. Review `keyframes/contact-sheet.jpg`. Existing stills are skipped. Regenerate selected stills with `opsis keyframes shots.json --shots 017,041 --overwrite --json`. Use `--test 3` for a short trial.
+4. **Surgical rerender or full production cut:**
+   - Fix selected shots in place: `opsis produce shots.json --out-dir runs/draft --rerender 017,041 --json`.
+   - Full production cut: `opsis produce shots.json --out-dir runs/final --backend wangp-cli --audio track.mp3 --quality final --json`. Keyframes are picked up automatically.
+   - Interrupted or failed run: `opsis produce shots.json --out-dir runs/final --resume --json`. This renders only missing or failed shots.
+
+`--rerender` and `--resume` reuse the previous run's backend, quality, and audio, rebuild the full timeline-locked `final.mp4`, and refresh the contact sheet.
+
+Rebuild a review image with `opsis contact-sheet <renders-dir-or-keyframes-dir-or-video> --json`. If produce exits 3, read `next_actions` and `attempts`, fix only the failed shots, and rerun with `--resume`. Never ship a failed manifest.
+
+If you assembled separately: `opsis assemble --storyboard shots.json --clips-dir runs/job --audio track.mp3 --out final.mp4 --json`.
 
 ## Hardware profiles
 
