@@ -67,6 +67,16 @@ def keyframe_settings(
     info = shot.get("_opsis") or {}
     persona = info.get("persona") or info.get("persona_requested")
     reference = info.get("face_sheet")
+    body_reference = info.get("reference_sheet")
+    if not reference and body_reference:
+        reference = body_reference
+    scene_text = " ".join(
+        str(shot.get(key) or "") for key in ("keyframe_prompt", "motion_prompt", "framing", "shot_type")
+    ).lower()
+    full_length = any(
+        term in scene_text
+        for term in ("full-length", "full length", "full body", "full-body", "wide shot", "head to toe", "head-to-toe")
+    )
     scene = str(
         shot.get("composed_keyframe_prompt")
         or shot.get("keyframe_prompt")
@@ -118,8 +128,17 @@ def keyframe_settings(
         if reference:
             # "I" means the reference images are people/objects. Unlike "KI",
             # it keeps the requested storyboard aspect ratio.
+            refs = [str(Path(reference).resolve())]
+            if (
+                full_length
+                and body_reference
+                and Path(body_reference).is_file()
+                and str(Path(body_reference).resolve()) not in refs
+            ):
+                # Full-length shots also get the face-and-body sheet so her figure stays consistent.
+                refs.append(str(Path(body_reference).resolve()))
             settings.update({
-                "image_refs": [str(Path(reference).resolve())],
+                "image_refs": refs,
                 "video_prompt_type": "I",
                 "remove_background_images_ref": 0,
             })

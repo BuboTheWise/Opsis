@@ -11,7 +11,7 @@ Use the high-level `opsis` verbs with `--json`. Do not invent ffmpeg filter grap
 
 Run `opsis doctor --json` first if setup needs checking. Then follow four steps. Show the user the `contact-sheet.jpg` after steps 2, 3, and 4.
 
-1. **Plan:** `opsis storyboard --melos-manifest manifest.json --out shots.json --json` (or `--audio track.mp3`). For a recurring character: `opsis persona pull claudia`.
+1. **Plan:** `opsis storyboard --melos-manifest manifest.json --out shots.json --json` (or `--audio track.mp3`). For a recurring character: `opsis persona pull claudia` (Claudia is also bundled, so this works offline).
 2. **Draft + contact sheet:** `opsis produce shots.json --out-dir runs/draft --backend wangp-cli --audio track.mp3 --quality draft --allow-best-effort --json`. Review `runs/draft/contact-sheet.jpg`.
 3. **Keyframes + contact sheet:** `opsis keyframes shots.json --backend wangp-cli --json`. Review `keyframes/contact-sheet.jpg`. Existing stills are skipped. Regenerate selected stills with `opsis keyframes shots.json --shots 017,041 --overwrite --json`. Use `--test 3` for a short trial.
 4. **Surgical rerender or full production cut:**
@@ -67,7 +67,7 @@ Wan 2.2 frames are counted at 16 fps so a 5–8 s shot fits one 129-frame window
 
 ## Personas, looks, and acting beats
 
-1. Pull a persona once (needs network only this once): `opsis persona pull claudia`. Check it with `opsis persona show claudia --json`.
+1. Claudia is bundled with Opsis and works offline: `opsis persona list` shows `claudia (bundled)` right after install. `opsis persona pull claudia` refreshes her from claudia.gallery, and if the site is unreachable it installs the bundled copy instead. Check her with `opsis persona show claudia --json`. The bundle lives in `src/opsis/data/personas/claudia/` (persona, canon, attribution, face sheet, and face-and-body sheet). Claudia is an open character by anabology (https://claudia.gallery).
 2. Render with the persona: `opsis produce shots.json --backend wangp-cli --persona claudia --out-dir runs/preview --test --json`.
 3. Change the default wardrobe with `--look <name>`. A shot's own `look` or `wardrobe` still wins, so a hero sequence keeps its outfit.
 4. `"persona": null` on a shot means the persona is not in that shot.

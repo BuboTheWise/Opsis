@@ -212,7 +212,11 @@ opsis persona list
 opsis persona show claudia --json
 ```
 
-The cache lives in `$OPSIS_CACHE_DIR/personas/`, else `$XDG_CACHE_HOME/opsis/personas/`, else `~/.cache/opsis/personas/`. A persona is found in this order: an explicit path passed to `--persona`, then `personas/<id>/persona.json` beside the storyboard or the project, then the cache. After the first pull, renders work offline.
+The cache lives in `$OPSIS_CACHE_DIR/personas/`, else `$XDG_CACHE_HOME/opsis/personas/`, else `~/.cache/opsis/personas/`. A persona is found in this order: an explicit path passed to `--persona`, then `personas/<id>/persona.json` beside the storyboard or the project, then the cache, then the personas bundled inside the Opsis package.
+
+**Claudia is bundled and works offline.** Opsis ships her canonical bundle in `src/opsis/data/personas/claudia/`: `persona.json` (identity text, constants, never-list, and the looks catalog), the verbatim `canon.json`, `CANON.md`, `ATTRIBUTION.md`, her official face sheet `claudia-face-sheet.png`, and her face-and-body sheet `claudia-reference-sheet.png`. Right after install, `opsis persona list` shows `claudia (bundled)` and keyframes and renders can use her with no network. `opsis persona pull claudia` refreshes the cache from claudia.gallery when it is reachable; if the site is unreachable, it copies the bundled persona into the cache instead of failing. Keyframes use the face sheet as the identity reference, and full-length or wide shots also attach the face-and-body sheet.
+
+Claudia is an open character by anabology (https://claudia.gallery). Her creator allows anyone to use her and the images on that site as references, and a credit ("Claudia by anabology") is appreciated. She is fan work and not affiliated with Anthropic. Only her official reference sheets and canon text are bundled; film stills, songs, and stems are not. See `src/opsis/data/personas/claudia/ATTRIBUTION.md`.
 
 Storyboards can set defaults and per-shot overrides (all optional, so older `opsis-storyboard/1` files still validate):
 

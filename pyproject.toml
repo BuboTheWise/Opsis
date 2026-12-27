@@ -25,7 +25,7 @@ Homepage = "https://github.com/BuboTheWise/Opsis"
 where = ["src"]
 
 [tool.setuptools.package-data]
-opsis = ["data/*.json"]
+opsis = ["data/*.json", "data/personas/*/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

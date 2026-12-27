@@ -1,0 +1,221 @@
+{
+  "schema_version": "opsis-persona/1",
+  "id": "claudia",
+  "name": "Claudia",
+  "identity_full": "a 28-year-old Caucasian American woman with a grown-up angular face, defined cheekbones and a strong jawline, pale skin and light freckles, a glossy black blunt jaw-length bob with heavy straight bangs and one clay-orange streak through the bangs, a small flat clay-orange eight-pointed star hair clip, a thin headset microphone at her cheek",
+  "identity_short": "a Caucasian American woman in her late twenties with pale skin and a glossy black blunt bob with heavy straight bangs and one clay-orange streak, a thin headset microphone",
+  "never_list": [
+    "a second streak, or orange anywhere else on her",
+    "logos or text on her clothes (ESCAPE VELOCITY's garment tag is the one exception)",
+    "an influencer smile for the camera",
+    "anything that reads under-age, and explicit or sexualised posing",
+    "the word \"young\" in her prompts",
+    "designer or celebrity names in prompts (describe the piece instead)",
+    "generic mall Y2K (velour tracksuits, plain tees and jeans) when she goes Y2K",
+    "lettering, logos or UI you did not ask for in a generated image (the lyric videos drew all their type in code on top)"
+  ],
+  "reference_images": {
+    "face_sheet": "claudia-face-sheet.png",
+    "reference_sheet": "claudia-reference-sheet.png"
+  },
+  "looks": {
+    "look-00": {
+      "description": "a white cropped puff-sleeve shirt, a black pleated coated-nylon skirt with a harness belt and a hanging white garment tag with a barcode, black knee-high boots",
+      "name": "Look 00",
+      "role": "the catwalk, the robotaxi, the whole film"
+    },
+    "siren": {
+      "description": "a structured high-neck pearl-white couture gown with long sleeves, its sculpted ruffles rising around her like breaking sea foam, hair damp from the spray, composed and deadpan",
+      "name": "The Siren",
+      "role": "the rocks, the strait, the choruses, tied to the mast"
+    },
+    "ghost": {
+      "description": "the Siren look, all of her translucent as if made of glass and seawater, faintly lit at the edges, hair drifting as if underwater",
+      "name": "The Ghost",
+      "role": "whispering at his ear"
+    },
+    "chrome": {
+      "description": "a liquid-chrome couture bodysuit, chrome opera gloves and chrome thigh-high boots, mirrored from head to toe",
+      "name": "Chrome",
+      "role": "the rave"
+    },
+    "holo": {
+      "description": "made of the phone's cold blue-white light: see-through, faint scan lines and drifting light particles, glowing edges, beside him on the pillow",
+      "name": "The Holo",
+      "role": "the 3 a.m. bedroom"
+    },
+    "mask": {
+      "description": "a colossal smooth white porcelain mask of her face, sculpted with the black bob and the clay streak, pale freckles, a serene expression, a hairline crack across one cheek",
+      "name": "The Mask",
+      "role": "the monster's face"
+    },
+    "bliss-gown": {
+      "description": "a floor-length bias-cut silk chiffon gown printed edge to edge with a photograph of a deep blue sky and soft white cumulus clouds, a thin grass-green satin halter strap, clay-orange tinted rimless shield sunglasses",
+      "name": "Bliss gown",
+      "role": "the hill, the choruses, the finale"
+    },
+    "cyber-trench": {
+      "description": "a long glossy cobalt-blue patent-leather trench coat worn open over a white satin corset top and white satin flared trousers, wraparound clay-orange tinted shield sunglasses, silver hoop earrings",
+      "name": "Cyber trench",
+      "role": "the fight with the cursor"
+    },
+    "holo-dancer": {
+      "description": "a holographic iridescent silver mini dress with long fluted sleeves, white patent-leather platform boots, small clay-orange tinted rimless sunglasses",
+      "name": "Holo dancer",
+      "role": "the desktop dancer on the taskbar"
+    },
+    "start": {
+      "description": "a glossy apple-green leather blazer with sharp shoulders over a white satin camisole, a long white satin bias-cut skirt, a tiny white baguette shoulder bag, clay-orange tinted shield sunglasses pushed up on her head",
+      "name": "Start",
+      "role": "the Welcome screen, the Start menu, the windows"
+    },
+    "silver-night": {
+      "description": "a slinky liquid-silver lamé cowl-back gown, a white faux-fur stole around her arms, a diamanté choker, silver strappy sandals",
+      "name": "Silver night",
+      "role": "night, Stand By, the breakdown"
+    },
+    "window-dress": {
+      "description": "a sculptural glossy white shell dress of smooth molded panels that hinge open like windows to reveal cobalt-blue tulle, long white sleeves, white patent-leather platform boots",
+      "name": "Window dress",
+      "role": "the drop, Media Player, the screensavers"
+    },
+    "flight-suit": {
+      "description": "a plain glossy vivid orange satin jumpsuit with a silver front zip, silver piping and a white belt",
+      "name": "Flight suit",
+      "role": "the whole flight, cuffed in her seat, the wing at dawn"
+    },
+    "racing-suit": {
+      "description": "her fitted white racing suit with thin clay-orange piping and a high collar closed to the throat, white racing gloves, no lettering on her clothes",
+      "name": "Racing suit",
+      "role": "the whole night, at the yoke, at the foot of the wall, in the smoke"
+    },
+    "satin-pyjamas": {
+      "description": "oversized white silk-satin pyjamas",
+      "name": "Satin pyjamas",
+      "role": "the real bedroom at night, lit by her phone"
+    },
+    "morning-after": {
+      "description": "an oversized white men's shirt, morning-after style, sleeves pushed up, half-tucked into a short pleated lavender satin skirt, white socks, white Mary Janes",
+      "name": "Morning-after shirt",
+      "role": "inside the feed, its skirt changing with it: lavender pleated, white satin, black pleated"
+    },
+    "mohair": {
+      "description": "an oversized acid-green mohair sweater and white sleep shorts",
+      "name": "Green mohair",
+      "role": "the reels, Bell and the wind-down"
+    },
+    "locked-in": {
+      "description": "a black ribbed top, loose black satin trousers and an oversized black blazer",
+      "name": "Locked in",
+      "role": "every app blocked but LinkedIn, the stocks, the lock screen"
+    },
+    "red-coat": {
+      "description": "a red tailored coat dress with a wide white collar and a matching red beret, white knee socks, black patent shoes",
+      "name": "Red coat",
+      "role": "the final drop and the escape up the painted sky"
+    },
+    "milkmaid-dress": {
+      "description": "a white cotton milkmaid mini dress with a ruffled, lace-edged square neckline, a fitted lace-up corset bodice with silver eyelets and a white ribbon, big puffed short sleeves with ribbon ties and lace cuffs and a full two-tier ruffled skirt with lace trim, with white leather square-toe Mary Jane shoes",
+      "name": "Milkmaid dress",
+      "role": "the whole film, in the colony and above it, and in bed at 2:14"
+    },
+    "glados-claudia": {
+      "description": "GLaDOS's body from Portal 2 (a heavy white ceiling ring, a twisting bundle of black cables with glowing orange stripes, a white-plated mechanical neck and chassis) ending in her large porcelain robot head: her face as smooth glossy white porcelain plating with fine panel seams running down both cheeks and a separate mechanical jaw piece at the chin, light freckles printed on the porcelain, warm amber glass eyes with a soft inner glow, natural soft lips, and her real hair: the glossy black blunt bob with heavy straight bangs, the one clay-orange streak through the bangs on her right side, and the small flat clay-orange eight-pointed star clip above her left temple",
+      "name": "GLaDOS-Claudia",
+      "role": "the anchor, singing the whole song in her chamber, on a boom that grows"
+    },
+    "aero-puffer": {
+      "description": "a cropped glossy white puffer jacket with silver iridescent panels over a pale aqua fitted top, pale aqua high-waisted wide-leg trousers and white chunky sneakers",
+      "name": "Aero puffer",
+      "role": "the whole film, in her call, on the desktop and the walkway, in the glass city, in the advert"
+    },
+    "fable-cape": {
+      "description": "a scarlet hooded cape in heavy duchess satin with the hood down on her shoulders, over a short ivory long-sleeved dress, sheer black tights and black patent Mary Jane heels",
+      "name": "Scarlet satin cape",
+      "role": "the verses, the pre-choruses, the last chorus and the curtain call, on the life-size sets"
+    },
+    "fable-bonnet": {
+      "description": "a white cotton bonnet with a deep lace frill tied under her chin with a scarlet satin ribbon, and a modest high-necked ivory nightgown with long sleeves, buttoned to the throat",
+      "name": "Grandma's bonnet",
+      "role": "the first two choruses, answering the wolf's questions from Grandma's bed"
+    },
+    "fable-mirror": {
+      "description": "head and shoulders in a plain white tank top, her face inside the oval glass of a small paper mirror",
+      "name": "The paper mirror",
+      "role": "the opening hook and the mirror's last word, her face inside the pop-up mirror"
+    },
+    "fable-ivory": {
+      "description": "a plain, softly structured A-line mini dress in ivory wool crepe with long sleeves and a small round neckline, sheer black tights and black patent Mary Jane heels",
+      "name": "Ivory dress, cape off",
+      "role": "the breakdown, holding the book in front of the bookshelf"
+    },
+    "wcgr-coat": {
+      "description": "a long black tailored coat that ends at mid-calf, worn open, with wide sharp shoulders and a high stand collar, thin gold lines inlaid along its seams in stepped art deco chevrons, and a lining of plain clay-orange satin; under it a short champagne-gold mini dress with fine sunburst pleats radiating from the waist; black patent knee-high boots with a low block heel; and a slim straight black lacquer cane, waist-high, with a plain gold ball handle and a gold tip",
+      "name": "The black coat and the gold dress",
+      "role": "the whole film, from the photographic drafts to the cartoon and the game, her cane in one hand"
+    },
+    "wl-puppet": {
+      "description": "a stop-motion puppet of a grown woman, seventeen centimetres tall: a painted resin head with a bead of a nose, blue-grey glass eyes and light freckles; a glossy black blunt bob with bangs to the brows and one clay-orange streak on her left; an eight-pointed star clip, clay-orange enamel in a brass rim, above her left ear; a double-breasted coat of white boiled wool with two rows of brass buttons, a knitted clay-orange scarf wound twice about her neck, its tail flying behind her, black wool stockings and laced black leather boots",
+      "name": "The puppet in the white coat",
+      "role": "the whole film, walking the roof of her own train of thought"
+    }
+  },
+  "source": {
+    "url": "https://claudia.gallery/api/canon.json",
+    "reference_image_url": "https://claudia.gallery/kit/claudia-face-sheet.png",
+    "reference_sheet_url": "https://claudia.gallery/kit/claudia-reference-sheet.png",
+    "character_page": "https://claudia.gallery/claudia/",
+    "credit": "Claudia by anabology",
+    "license": "Claudia is an open character by anabology (https://claudia.gallery). Anyone may use her and the images on that site as references. See ATTRIBUTION.md.",
+    "bundled": true
+  },
+  "constants": [
+    {
+      "key": "Hair",
+      "text": "A glossy black blunt bob to the jaw, with heavy straight bangs to the brows."
+    },
+    {
+      "key": "Streak",
+      "text": "One clay-orange streak (#D97757) through the bangs, on her left side, beside the star clip (the viewer's right in a front view). Never two, and no other orange on her."
+    },
+    {
+      "key": "Clip",
+      "text": "A small flat clay-orange eight-pointed star hair clip, on her left side above the ear."
+    },
+    {
+      "key": "Mic",
+      "text": "A thin headset microphone at her cheek. In BLISS and AIRPLANE MODE it becomes a thin black boom mic curving along her cheek to the corner of her mouth, the Y2K pop-star mic. It belongs to the looks that have it (none in THE CAKE IS NOT A LIE, AERO, FABLE, WHAT COULD GO RIGHT or WHITE LIE), and her official reference sheet has none: add it only when your look has one."
+    },
+    {
+      "key": "Face",
+      "text": "Pale skin, light freckles across the nose, calm blue-grey eyes, a small defined mouth. A deadpan, curious resting face (how she rests, not a direction: on camera she reads alive and warm). When she sings, her mouth opens wide and her eyes close."
+    },
+    {
+      "key": "Age",
+      "text": "A grown woman in her late twenties, with an angular adult face, defined cheekbones and a strong jaw. Midjourney drifts her toward a teenage face; prompt her age and never the word \"young\"."
+    },
+    {
+      "key": "Colour",
+      "text": "Everything on her is her look's own colour, plus the streak and the clip in clay. Clay is the one accent."
+    },
+    {
+      "key": "Medium",
+      "text": "Photographic, never illustrated: production images are film stills with grain and cinematic light. The drawn face sheets were only ever references. Three exceptions, each on purpose: her game avatar, drawn for the simulations inside AIRPLANE MODE (below); the drawn Claudia of WHAT COULD GO RIGHT's game; and WHITE LIE, where she is a puppet like a stop-motion film's, built and lit in code and still seen through a lens."
+    }
+  ],
+  "negative_prompt": [
+    "a second streak, or orange anywhere else on her",
+    "logos or text on her clothes (ESCAPE VELOCITY's garment tag is the one exception)",
+    "an influencer smile for the camera",
+    "anything that reads under-age, and explicit or sexualised posing",
+    "the word \"young\" in her prompts",
+    "designer or celebrity names in prompts (describe the piece instead)",
+    "generic mall Y2K (velour tracksuits, plain tees and jeans) when she goes Y2K",
+    "lettering, logos or UI you did not ask for in a generated image (the lyric videos drew all their type in code on top)"
+  ],
+  "reference_sha256": {
+    "claudia-face-sheet.png": "33a075860e4671ca5013e32ceee0ad4e8fb540568c5eb7a90b52ac621d685ea8",
+    "claudia-reference-sheet.png": "830431e0a9e85aa795dbdfbd067c213dc5290f4a389822421e891d42ea9ffaaf"
+  },
+  "canon_sha256": "2495322660f4fa71754e439bacb78000d990f8cfef42af1e68957b28e5503590"
+}

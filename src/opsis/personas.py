@@ -41,6 +41,11 @@ def personas_cache_dir() -> Path:
     return cache_root() / "personas"
 
 
+def bundled_personas_dir() -> Path:
+    """Personas shipped inside the installed package (works offline, no network)."""
+    return Path(__file__).resolve().parent / "data" / "personas"
+
+
 def slugify(text: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", str(text).strip().lower()).strip("-")
     return slug or "persona"
@@ -185,7 +190,7 @@ def _project_dirs(storyboard_dir: str | Path | None) -> list[Path]:
 
 
 def resolve_persona(name: str, *, storyboard_dir: str | Path | None = None) -> dict[str, Any]:
-    """Find a persona by explicit path, project-local folder, or offline cache."""
+    """Find a persona by explicit path, project-local folder, offline cache, or bundled copy."""
     if not name:
         raise PersonaError("empty persona name")
     candidate = Path(name).expanduser()
@@ -213,6 +218,11 @@ def resolve_persona(name: str, *, storyboard_dir: str | Path | None = None) -> d
         persona = persona_from_dir(target)
         persona["_location"] = "cache"
         return persona
+    bundled = bundled_personas_dir() / slug
+    if (bundled / "persona.json").is_file():
+        persona = persona_from_dir(bundled)
+        persona["_location"] = "bundled"
+        return persona
     if slug in IMPORTERS:
         hint = f"Run: opsis persona pull {slug}"
     else:
@@ -239,6 +249,7 @@ def list_personas(*, storyboard_dir: str | Path | None = None) -> list[dict[str,
     found: dict[str, dict[str, Any]] = {}
     locations: list[tuple[str, Path]] = [("project", folder) for folder in _project_dirs(storyboard_dir)]
     locations.append(("cache", personas_cache_dir()))
+    locations.append(("bundled", bundled_personas_dir()))
     for location, folder in locations:
         if not folder.is_dir():
             continue
@@ -299,6 +310,7 @@ def _write_persona(directory: Path, persona: dict[str, Any]) -> Path:
 
 CLAUDIA_CANON_URL = "https://claudia.gallery/api/canon.json"
 CLAUDIA_FACE_SHEET_URL = "https://claudia.gallery/kit/claudia-face-sheet.png"
+CLAUDIA_REFERENCE_SHEET_URL = "https://claudia.gallery/kit/claudia-reference-sheet.png"
 
 
 def normalize_claudia_canon(canon: Any, *, fetched_at: str | None = None) -> dict[str, Any]:
@@ -359,18 +371,59 @@ def pull_claudia(*, force: bool = False) -> dict[str, Any]:
         if _fetch(CLAUDIA_FACE_SHEET_URL, sheet_path, force=force):
             downloaded.append("claudia-face-sheet.png")
     except OSError as exc:
-        raise PersonaError(f"could not fetch the Claudia canon: {exc}") from exc
+        return _install_bundled_claudia(directory, str(exc))
     try:
         canon = json.loads(canon_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
+        if (bundled_personas_dir() / "claudia" / "persona.json").is_file():
+            return _install_bundled_claudia(directory, f"cached canon.json is not valid JSON: {exc}")
         raise PersonaError(f"cached canon.json is not valid JSON: {exc}") from exc
     persona = normalize_claudia_canon(canon)
-    if not sheet_path.is_file():
-        persona["reference_images"] = {}
+    refs: dict[str, str] = {}
+    if sheet_path.is_file():
+        refs["face_sheet"] = sheet_path.name
+    body_path = directory / "claudia-reference-sheet.png"
+    try:
+        if _fetch(CLAUDIA_REFERENCE_SHEET_URL, body_path, force=force):
+            downloaded.append(body_path.name)
+    except OSError:
+        # Optional sheet: fall back to the bundled copy when the site cannot serve it.
+        bundled_body = bundled_personas_dir() / "claudia" / body_path.name
+        if not body_path.is_file() and bundled_body.is_file():
+            shutil.copy2(bundled_body, body_path)
+    if body_path.is_file():
+        refs["reference_sheet"] = body_path.name
+    persona["reference_images"] = refs
     _write_persona(directory, persona)
     loaded = persona_from_dir(directory)
     loaded["_location"] = "cache"
     return {"ok": True, "id": "claudia", "cached": False, "downloaded": downloaded, "persona": public_persona(loaded)}
+
+
+def _install_bundled_claudia(directory: Path, reason: str) -> dict[str, Any]:
+    """Copy the bundled Claudia persona into the cache (offline fallback)."""
+    bundled = bundled_personas_dir() / "claudia"
+    if not (bundled / "persona.json").is_file():
+        raise PersonaError(f"could not fetch the Claudia canon: {reason}")
+    directory.mkdir(parents=True, exist_ok=True)
+    copied: list[str] = []
+    for item in sorted(bundled.iterdir()):
+        if item.is_file():
+            shutil.copy2(item, directory / item.name)
+            copied.append(item.name)
+    loaded = persona_from_dir(directory)
+    loaded["_location"] = "cache"
+    return {
+        "ok": True,
+        "id": "claudia",
+        "cached": False,
+        "downloaded": [],
+        "source": "bundled",
+        "fallback": True,
+        "copied": copied,
+        "note": f"claudia.gallery was not reachable ({reason}); installed the bundled Claudia persona instead.",
+        "persona": public_persona(loaded),
+    }
 
 
 IMPORTERS: dict[str, Callable[..., dict[str, Any]]] = {

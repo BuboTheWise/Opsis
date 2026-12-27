@@ -123,8 +123,11 @@ def test_discovery_order_project_before_cache(monkeypatch, tmp_path):
 def test_missing_persona_hint(monkeypatch, tmp_path):
     monkeypatch.setenv("OPSIS_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(personas.PersonaError, match="persona pull claudia"):
-        personas.resolve_persona("claudia")
+    # claudia is bundled, so an unknown id is the one that reports the pull hint.
+    with pytest.raises(personas.PersonaError, match="persona import"):
+        personas.resolve_persona("nobody-here")
+    found = personas.resolve_persona("claudia")
+    assert found["_location"] == "bundled"
 
 
 def test_claudia_importer_normalizes_and_caches(monkeypatch, tmp_path):
@@ -145,7 +148,7 @@ def test_claudia_importer_normalizes_and_caches(monkeypatch, tmp_path):
     monkeypatch.setattr(personas, "_fetch", fake_fetch)
     result = personas.pull_persona("claudia")
     assert result["cached"] is False
-    assert len(calls) == 2
+    assert len(calls) == 3
     persona = result["persona"]
     assert persona["schema_version"] == "opsis-persona/1"
     assert persona["id"] == "claudia"
@@ -158,10 +161,10 @@ def test_claudia_importer_normalizes_and_caches(monkeypatch, tmp_path):
 
     again = personas.pull_persona("claudia")
     assert again["cached"] is True
-    assert len(calls) == 2
+    assert len(calls) == 3
     forced = personas.pull_persona("claudia", force=True)
     assert forced["cached"] is False
-    assert len(calls) == 4
+    assert len(calls) == 6
 
 
 def test_canon_fallback_when_keys_vary():
@@ -193,7 +196,8 @@ def test_cli_persona_list_show_import(monkeypatch, tmp_path, capsys):
     capsys.readouterr()
     assert main(["persona", "list", "--json"]) == 0
     listed = json.loads(capsys.readouterr().out)
-    assert [p["id"] for p in listed["personas"]] == ["nova"]
+    assert [p["id"] for p in listed["personas"]] == ["nova", "claudia"]
+    assert {p["id"]: p["location"] for p in listed["personas"]}["claudia"] == "bundled"
     assert main(["persona", "show", "nova", "--json"]) == 0
     shown = json.loads(capsys.readouterr().out)
     assert shown["persona"]["looks"]["stage"]["description"] == "a silver stage suit"

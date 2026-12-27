@@ -101,7 +101,7 @@ The storyboard is a shot-by-shot script. For each shot it says when the shot sta
 
 Before the graphics card does any work, Opsis checks what each shot needs and gathers it:
 
-- **Character reference.** If a shot features a persona, Opsis writes that character's description and wardrobe into the shot's prompt. The persona face sheet is a multi-panel reference grid, so it is never handed to a video model as a starting picture; only a real per-shot keyframe (`shot-NNN.png`) is. Personas are stored in a local cache, so after the first download this works offline.
+- **Character reference.** If a shot features a persona, Opsis writes that character's description and wardrobe into the shot's prompt. The persona face sheet is a multi-panel reference grid, so it is never handed to a video model as a starting picture; only a real per-shot keyframe (`shot-NNN.png`) is. Personas are stored in a local cache, and Claudia is bundled inside Opsis, so this works offline even before any download.
 - **Generated keyframes.** `opsis keyframes` uses WanGP's built-in Qwen image models to turn the character reference and each shot's description into a single scene picture. The next `opsis produce` finds these pictures automatically.
 - **Audio slicing.** If a shot is a singing close-up, Opsis cuts out just that shot's slice of the vocal track (or of the full song if no separate vocal track exists), so the lip-sync model hears only the part it has to match.
 - **Automatic fallback.** Some shots ask to animate a starting picture (image-to-video or lip-sync). If no per-shot keyframe exists, Opsis switches the shot to text-to-video with the full character and scene prompt instead of animating an empty black frame or a reference grid.
