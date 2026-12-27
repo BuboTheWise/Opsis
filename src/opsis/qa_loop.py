@@ -164,6 +164,10 @@ def produce(
     quality: str | None = None,
     rerender: str | list[str] | None = None,
     resume: bool = False,
+    shard: str | None = None,
+    capable_only: bool = False,
+    allow_5b_fallback: bool = False,
+    worker_render: bool = False,
 ) -> tuple[dict[str, Any], int]:
     from opsis.storyboard import prepare_board
     from opsis.contact_sheet import auto_contact_sheet, read_manifest, relative_location
@@ -172,7 +176,15 @@ def produce(
     out = Path(out_dir)
     board_path = Path(storyboard_path)
     incremental = bool(resume or rerender is not None)
+    from opsis.distributed import (
+        apply_capability_filter, node_capabilities, parse_shard, scrub_data, shard_shots, write_json,
+    )
+
+    shard_pair = parse_shard(shard) if shard is not None else None
+    shard_label = f"shard-{shard_pair[0]}-of-{shard_pair[1]}" if shard_pair else None
     previous = read_manifest(out / "manifest.json") if incremental else {}
+    if incremental and shard_label and (out / f"{shard_label}.json").is_file():
+        previous = read_manifest(out / f"{shard_label}.json")
     prev_settings = previous.get("run_settings") if isinstance(previous.get("run_settings"), dict) else {}
     if incremental:
         if quality is None and previous.get("quality"):
@@ -211,6 +223,37 @@ def produce(
         if prev_ids and set(prev_ids) <= available and forced <= set(prev_ids):
             selected_shots = [shot for shot in board["shots"] if str(shot["id"]) in set(prev_ids)]
             preview = copy.deepcopy(prev_preview)
+
+    if shard_pair:
+        shard_ids = {str(shot["id"]) for shot in shard_shots(board["shots"], shard_pair)}
+        selected_shots = [shot for shot in selected_shots if str(shot["id"]) in shard_ids]
+
+    capability_skipped: list[str] = []
+    capability_downgraded: list[str] = []
+    capability_profile = None
+    if capable_only or allow_5b_fallback:
+        caps = node_capabilities(profile, gpu, backend=backend_name if backend is None else getattr(backend, "name", backend_name))
+        capability_profile = caps["profile"]
+        selected_shots, capability_skipped, capability_downgraded = apply_capability_filter(
+            selected_shots, caps, capable_only=capable_only, allow_5b_fallback=allow_5b_fallback,
+        )
+        if capability_skipped:
+            print(
+                f"[opsis] skipping {len(capability_skipped)} shot(s) beyond {capability_profile} capabilities: "
+                + ", ".join(capability_skipped)
+                + ". Render them on a larger GPU or pass --allow-5b-fallback.",
+                file=sys.stderr, flush=True,
+            )
+        if capability_downgraded:
+            print(
+                f"[opsis] using wan2.2-ti2v-5b fallback for {len(capability_downgraded)} shot(s): "
+                + ", ".join(capability_downgraded),
+                file=sys.stderr, flush=True,
+            )
+
+    partial = bool(shard_pair or capability_skipped)
+    if partial:
+        assemble = False
 
     render_board = copy.deepcopy(board)
     render_board["shots"] = selected_shots
@@ -400,7 +443,12 @@ def produce(
                 for sid, rec in (previous.get("selected_clips") or {}).items():
                     if sid not in completed:
                         data["selected_clips"][sid] = rec
-            write_manifest(json.loads(redact_text(json.dumps(data))), out / "manifest.json")
+            if shard_label:
+                write_json(out / f"{shard_label}.json", data)
+            elif worker_render:
+                pass
+            else:
+                write_manifest(json.loads(redact_text(json.dumps(data))), out / "manifest.json")
         except Exception:  # noqa: BLE001 - checkpointing must not break rendering
             pass
 
@@ -632,7 +680,44 @@ def produce(
             manifest["previous_attempts"] = json.loads(redact_text(json.dumps(previous_attempts)))
     if failed_shots and not allow_best_effort:
         manifest["shipped"] = False
-    auto_contact_sheet(manifest, out, out, board=board)
+    if partial:
+        manifest["partial"] = True
+        manifest["capability_skipped"] = capability_skipped
+        hint = (
+            f"Combine shots/ folders and run: opsis assemble --storyboard {board_path.name} "
+            "--clips-dir <combined-dir>/shots --out final.mp4"
+        )
+        manifest["next_actions"] = list(manifest.get("next_actions") or []) + [hint]
+    if shard_pair:
+        manifest["shard"] = {
+            "index": shard_pair[0],
+            "count": shard_pair[1],
+            "shot_ids": [str(shot["id"]) for shot in render_board["shots"]],
+        }
+    if capability_downgraded:
+        manifest["fallback_5b"] = capability_downgraded
+
+    if worker_render:
+        pass
+    elif partial:
+        sheet_name = f"contact-sheet-{shard_label}.jpg" if shard_label else "contact-sheet-partial.jpg"
+        try:
+            if render_board["shots"]:
+                from opsis.contact_sheet import Tile, render_tiles
+
+                tiles = []
+                for shot in render_board["shots"]:
+                    sid = str(shot["id"])
+                    rec = (manifest.get("selected_clips") or {}).get(sid) or {}
+                    clip = out / str(rec["output"]) if rec.get("output") else None
+                    tiles.append(Tile(sid, clip, "video", 0.0, failed=rec.get("status") != "passed"))
+                aspect = float(board.get("width") or 16) / float(board.get("height") or 9)
+                render_tiles(tiles, out / sheet_name, aspect=aspect)
+                manifest.setdefault("outputs", {})["contact_sheet"] = sheet_name
+        except Exception as exc:  # noqa: BLE001
+            manifest["contact_sheet_warning"] = redact_text(str(exc))[:300]
+    else:
+        auto_contact_sheet(manifest, out, out, board=board)
     if metrics_enabled and metrics_snapshot is not None:
         try:
             from opsis.metrics import METRICS_SCHEMA, write_local_metrics
@@ -646,9 +731,14 @@ def produce(
                 "software": metrics_snapshot["software"],
                 "shots": shot_metrics,
             }
-            write_local_metrics(out, local)
+            metrics_name = "metrics.json"
+            if shard_label:
+                metrics_name = f"{shard_label}.metrics.json"
+                write_json(out / metrics_name, local)
+            else:
+                write_local_metrics(out, local)
             manifest["metrics"] = {
-                "file": "metrics.json",
+                "file": metrics_name,
                 "shots": [
                     {k: e.get(k) for k in ("shot_id", "attempt", "status", "sec_per_it", "wall_s", "peak_vram_mb")}
                     for e in shot_metrics
@@ -657,5 +747,9 @@ def produce(
             }
         except Exception:  # noqa: BLE001
             pass
-    write_manifest(manifest, out / "manifest.json")
+    if shard_label:
+        manifest = scrub_data(manifest)
+        write_json(out / f"{shard_label}.json", manifest, scrub=False)
+    else:
+        write_manifest(manifest, out / "manifest.json")
     return manifest, exit_code

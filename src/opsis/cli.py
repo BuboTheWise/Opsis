@@ -199,27 +199,63 @@ def cmd_produce(args: argparse.Namespace) -> int:
             previous = read_manifest(resolved_out_dir / "manifest.json")
             if not is_job and previous.get("backend") in {"mock", "wangp-cli", "wangp-mcp", "comfyui"}:
                 backend = str(previous["backend"])
-        manifest, code = produce(
-            storyboard,
-            resolved_out_dir,
-            backend_name=backend,
-            max_attempts=max_attempts,
-            allow_best_effort=args.allow_best_effort,
-            audio=audio,
-            unload_ollama=not args.no_unload_ollama,
-            ollama_url=args.ollama_url,
-            restore_ollama=not args.no_restore_ollama,
-            profile=args.profile,
-            gpu=args.gpu,
-            test_count=args.test,
-            shot_ids=args.shots,
-            persona=args.persona,
-            look=args.look,
-            burn_lyrics=args.burn_lyrics,
-            quality=args.quality,
-            rerender=args.rerender,
-            resume=args.resume,
-        )
+        from opsis.distributed_cli import validate_render_flags
+
+        validate_render_flags(args)
+        if args.gpus is not None:
+            from opsis.distributed import run_multi_gpu
+
+            if args.rerender is not None and (args.test is not None or args.shots):
+                raise ShotSelectionError("--rerender cannot be used together with --test or --shots")
+            manifest, code = run_multi_gpu(
+                storyboard,
+                resolved_out_dir,
+                args.gpus,
+                stage="video",
+                backend_name=backend,
+                profile=args.profile,
+                audio=audio,
+                quality=args.quality,
+                shot_ids=args.shots,
+                test_count=args.test,
+                persona=args.persona,
+                look=args.look,
+                max_attempts=max_attempts,
+                allow_best_effort=args.allow_best_effort,
+                burn_lyrics=args.burn_lyrics,
+                capable_only=args.capable_only,
+                allow_5b_fallback=args.allow_5b_fallback,
+                resume=args.resume,
+                rerender=args.rerender,
+                unload_ollama=not args.no_unload_ollama,
+                ollama_url=args.ollama_url,
+                restore_ollama=not args.no_restore_ollama,
+            )
+        else:
+            manifest, code = produce(
+                storyboard,
+                resolved_out_dir,
+                backend_name=backend,
+                max_attempts=max_attempts,
+                allow_best_effort=args.allow_best_effort,
+                audio=audio,
+                unload_ollama=not args.no_unload_ollama,
+                ollama_url=args.ollama_url,
+                restore_ollama=not args.no_restore_ollama,
+                profile=args.profile,
+                gpu=args.gpu,
+                test_count=args.test,
+                shot_ids=args.shots,
+                persona=args.persona,
+                look=args.look,
+                burn_lyrics=args.burn_lyrics,
+                quality=args.quality,
+                rerender=args.rerender,
+                resume=args.resume,
+                shard=args.shard,
+                capable_only=args.capable_only,
+                allow_5b_fallback=args.allow_5b_fallback,
+            )
     except HardwareError as exc:
         payload = {"ok": False, "error": str(exc), "next_actions": ["Run opsis profiles and pass a detected --gpu index."]}
         _print(payload, args.json)
@@ -237,6 +273,21 @@ def cmd_produce(args: argparse.Namespace) -> int:
         _print(payload, args.json)
         return 2
     _print(manifest, args.json)
+    if manifest.get("partial"):
+        if args.shard:
+            k, n = (int(x) for x in args.shard.split("/"))
+            count = len((manifest.get("shard") or {}).get("shot_ids") or [])
+            label = f"shard {k}/{n}"
+        else:
+            count = len(manifest.get("selected_clips") or {})
+            label = "capability-filtered render"
+        state = "complete" if code == 0 else "finished with failures"
+        print(
+            f"[opsis] {label} {state} ({count} shots). Combine shots/ folders and shard receipts and run: "
+            f"opsis assemble --storyboard {Path(storyboard)} --clips-dir <combined-dir>/shots --out final.mp4",
+            file=sys.stderr,
+        )
+        return code
     if not args.json and (manifest.get("outputs") or {}).get("contact_sheet"):
         print(f"[opsis] contact sheet -> {(resolved_out_dir / manifest['outputs']['contact_sheet']).resolve()}", file=sys.stderr)
     if not args.json:
@@ -301,6 +352,19 @@ def _latest_attempt_clip(sid: str, clips_dir: Path) -> Path | None:
     return sorted(candidates)[-1]
 
 
+def _shard_receipts(clips_dir: Path) -> tuple[Path, list[dict[str, Any]]]:
+    for folder in (clips_dir, clips_dir.parent):
+        found: list[dict[str, Any]] = []
+        if folder.is_dir():
+            for path in sorted(folder.glob("shard-*-of-*.json")):
+                doc = load_json(path)
+                if isinstance(doc, dict) and isinstance(doc.get("shard"), dict):
+                    found.append(doc)
+        if found:
+            return folder, found
+    return clips_dir, []
+
+
 def select_assembly_clips(
     board: dict[str, Any],
     clips_dir: Path,
@@ -336,6 +400,23 @@ def select_assembly_clips(
             last_recorded[sid] = output
             if attempt.get("status") == "passed":
                 passed[sid] = output
+    if manifest_in is None:
+        shard_dir, receipts = _shard_receipts(clips_dir)
+        if receipts:
+            manifest_dir = shard_dir
+            for receipt in receipts:
+                for sid, entry in (receipt.get("selected_clips") or {}).items():
+                    previous = authoritative.get(sid)
+                    if previous and previous.get("status") == "passed" and (entry or {}).get("status") != "passed":
+                        continue
+                    authoritative[sid] = entry
+            bad = [
+                str(shot["id"]) for shot in board["shots"]
+                if str(shot["id"]) in authoritative
+                and (authoritative[str(shot["id"])] or {}).get("status") != "passed"
+            ]
+            if bad and not allow_best_effort:
+                return {}, {}, "shard receipt status is failed for: " + ", ".join(bad)
     for shot in board["shots"]:
         sid = shot["id"]
         if sid in authoritative:
@@ -468,21 +549,45 @@ def cmd_keyframes(args: argparse.Namespace) -> int:
     try:
         storyboard, _, _, _ = _resolve_produce_inputs(args) if _is_job(args.input) else (Path(args.input), "", 0, None)
         out = Path(args.out_dir) if args.out_dir else Path(storyboard).resolve().parent / "keyframes"
-        manifest, code = generate_keyframes(
-            storyboard,
-            out,
-            backend_name=args.backend,
-            shot_ids=args.shots,
-            test_count=args.test,
-            persona=args.persona,
-            look=args.look,
-            profile=args.profile,
-            gpu=args.gpu,
-            overwrite=args.overwrite,
-            unload_ollama=not args.no_unload_ollama,
-            ollama_url=args.ollama_url,
-            restore_ollama=not args.no_restore_ollama,
-        )
+        from opsis.distributed_cli import validate_render_flags
+
+        validate_render_flags(args)
+        if args.gpus is not None:
+            from opsis.distributed import run_multi_gpu
+
+            manifest, code = run_multi_gpu(
+                storyboard,
+                out,
+                args.gpus,
+                stage="keyframes",
+                backend_name="wangp-cli" if args.backend == "auto" else args.backend,
+                profile=args.profile,
+                shot_ids=args.shots,
+                test_count=args.test,
+                persona=args.persona,
+                look=args.look,
+                overwrite=args.overwrite,
+                unload_ollama=not args.no_unload_ollama,
+                ollama_url=args.ollama_url,
+                restore_ollama=not args.no_restore_ollama,
+            )
+        else:
+            manifest, code = generate_keyframes(
+                storyboard,
+                out,
+                backend_name=args.backend,
+                shot_ids=args.shots,
+                test_count=args.test,
+                persona=args.persona,
+                look=args.look,
+                profile=args.profile,
+                gpu=args.gpu,
+                overwrite=args.overwrite,
+                unload_ollama=not args.no_unload_ollama,
+                ollama_url=args.ollama_url,
+                restore_ollama=not args.no_restore_ollama,
+                shard=args.shard,
+            )
     except HardwareError as exc:
         _print({"ok": False, "error": str(exc), "next_actions": ["Run opsis profiles and pass a detected --gpu index."]}, args.json)
         return 2
@@ -498,7 +603,12 @@ def cmd_keyframes(args: argparse.Namespace) -> int:
             f"{len(manifest.get('failed_shots') or [])} failed -> {out}"
         )
         if (manifest.get("outputs") or {}).get("contact_sheet"):
-            print(f"[opsis] contact sheet -> {out / 'contact-sheet.jpg'}")
+            print(f"[opsis] contact sheet -> {out / manifest['outputs']['contact_sheet']}")
+        if args.shard:
+            print(
+                f"[opsis] keyframe shard {args.shard} finished. Combine the shard image folders, then run: "
+                f"opsis contact-sheet <combined-keyframes-dir> --storyboard {Path(storyboard)}"
+            )
     return code
 
 
@@ -756,6 +866,9 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument("--json", action="store_true")
+    from opsis.distributed_cli import add_render_flags
+
+    add_render_flags(p, video=True)
     p.set_defaults(func=cmd_produce)
 
     p = sub.add_parser("persona", help="Pull, import, list, and show offline persona bundles")
@@ -820,6 +933,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-unload-ollama", action="store_true")
     p.add_argument("--no-restore-ollama", action="store_true")
     p.add_argument("--json", action="store_true")
+    from opsis.distributed_cli import add_render_flags
+
+    add_render_flags(p, video=False)
     p.set_defaults(func=cmd_keyframes)
 
     p = sub.add_parser("assemble", help="Trim, concatenate, mux audio, and strip metadata")
@@ -832,6 +948,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--burn-lyrics", action="store_true", help="Burn lyric subtitles into the assembled video")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_assemble)
+    from opsis.distributed_cli import add_distributed_parsers
+
+    add_distributed_parsers(sub)
     return parser
 
 

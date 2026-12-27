@@ -73,6 +73,93 @@ opsis contact-sheet runs/draft
 
 The target can be a renders directory, its `shots/` directory, a keyframes directory, or a single `.mp4` file. Options: `--out`, `--cols 4`, and `--tile-width 416`.
 
+## Distributed rendering
+
+Any machine with Opsis installed can share rendering work: a few 16 GB BC-250 Pithos boxes, a standalone GPU desktop, or a CPU machine that only coordinates and assembles. No server, broker, or daemon is needed. Check a machine first with `opsis capabilities` (or `opsis capabilities --profile bc250-16g --json`).
+
+### Three 16 GB Pithos boxes: shared folder
+
+Use a mounted shared folder (NFS, SMB, or SSHFS) that all machines can write to.
+
+1. On any machine, create the queue. It copies the storyboard, audio, keyframes, and personas into the folder:
+   ```fish
+   opsis queue init shots.json --dir /mnt/shared/job --audio track.mp3 --quality final
+   ```
+2. On each of the three Pithos boxes, start a worker. `--allow-5b-fallback` renders every shot with Wan 2.2 TI2V-5B, so no 24 GB GPU is required. Lip-sync shots rendered this way are ordinary animated shots without audio-driven lip-sync.
+   ```fish
+   opsis worker /mnt/shared/job --backend wangp-cli --profile bc250-16g --capable-only --allow-5b-fallback
+   ```
+3. Check progress, then assemble on any machine:
+   ```fish
+   opsis queue status /mnt/shared/job
+   opsis queue finish /mnt/shared/job
+   ```
+   The result is `/mnt/shared/job/renders/final.mp4` and `/mnt/shared/job/renders/contact-sheet.jpg`.
+
+For still images, create a separate queue with `--stage keyframes`; finishing it writes `/mnt/shared/job/keyframes/contact-sheet.jpg`.
+
+Workers claim shots with exclusive lock files and refresh their claims while rendering. If a machine stops, another worker reclaims its shot after 45 minutes without a heartbeat (`--stale-minutes` changes this). Use `--once` or `--max-shots N` to limit a worker. Run a worker again to retry failed shots. `opsis queue finish` also accepts `--audio`, `--allow-best-effort`, and `--burn-lyrics`. File-sync tools such as Syncthing do not provide immediate atomic locking; prefer a mounted share, or use fixed shards when moving files by USB.
+
+### Three 16 GB Pithos boxes: fixed shards
+
+Copy the same storyboard and its media to each box, and run one command per box:
+
+```fish
+# Box 1
+opsis produce shots.json --out-dir runs/shard1 --backend wangp-cli --profile bc250-16g --allow-5b-fallback --shard 1/3
+```
+
+```fish
+# Box 2
+opsis produce shots.json --out-dir runs/shard2 --backend wangp-cli --profile bc250-16g --allow-5b-fallback --shard 2/3
+```
+
+```fish
+# Box 3
+opsis produce shots.json --out-dir runs/shard3 --backend wangp-cli --profile bc250-16g --allow-5b-fallback --shard 3/3
+```
+
+`opsis keyframes` accepts the same `--shard K/N` flag. Shards do not assemble the full song. Bring the results together and assemble:
+
+```fish
+mkdir -p runs/combined/shots
+cp runs/shard1/shots/*.mp4 runs/shard2/shots/*.mp4 runs/shard3/shots/*.mp4 runs/combined/shots/
+cp runs/shard1/shard-1-of-3.json runs/shard2/shard-2-of-3.json runs/shard3/shard-3-of-3.json runs/combined/
+opsis assemble --storyboard shots.json --clips-dir runs/combined/shots --audio track.mp3 --out runs/combined/final.mp4
+```
+
+### Hybrid swarm: Pithos boxes and a 24 GB desktop
+
+Create the queue as above. Leave out `--allow-5b-fallback` on the smaller boxes so that 14B and lip-sync shots wait for the larger GPU. The 24 GB worker takes those shots first and then helps with the rest.
+
+```fish
+# Each 16 GB Pithos box
+opsis worker /mnt/shared/job --backend wangp-cli --profile bc250-16g --capable-only
+```
+
+```fish
+# Standalone 24 GB desktop, or any other machine with Opsis
+opsis capabilities --json
+opsis worker /mnt/shared/job --backend wangp-cli --capable-only
+```
+
+Omit `--profile` to autodetect the hardware. A CPU-only machine can create, monitor, and finish the queue but does not claim render jobs.
+
+### Two GPUs in one machine
+
+```fish
+opsis keyframes shots.json --backend wangp-cli --gpus 0,1
+opsis produce shots.json --out-dir runs/final --backend wangp-cli --audio track.mp3 --gpus 0,1
+```
+
+This starts one worker per GPU on the same kind of queue, assembles the result automatically, and stops all workers on Ctrl-C.
+
+Queue records use anonymous worker IDs and relative paths; they do not store hostnames, usernames, or IP addresses.
+
+### How the shared queue coordinates workers
+
+`opsis queue init` snapshots the storyboard and copies its media into the queue, writing `queue.json` last. Each worker creates `claims/<shot>.lock` with an exclusive file create, renders into a local temporary directory, and publishes the result before writing `done/<shot>.json` or `failed/<shot>.json`. A heartbeat keeps long renders from being reclaimed. If a worker loses its claim, it discards its result instead of overwriting the replacement. `opsis queue finish` verifies the published files and assembles them on the original timeline.
+
 ## The mental model: making a film
 
 Think of Opsis as a small film crew that works for you, all on your own computer:

@@ -47,6 +47,19 @@ On `bc250-16g`, prefer Wan 2.2 TI2V-5B at 480p-704p. `opsis produce` unloads Oll
 
 On a `cpu-orchestrator` host, build and check the storyboard locally. Send `shots.json` to the 24 GB GPU node and run `opsis produce` there with `--backend wangp-cli`. Pass `--ollama-url` for the Ollama server on that GPU node so VRAM is freed before WanGP loads. Copy back `final.mp4` and `manifest.json` only after `status` is `passed`.
 
+## Distributed rendering
+
+Check the machine with `opsis capabilities --json`. Prefer the shared-folder queue on a mounted NFS, SMB, or SSHFS folder.
+
+1. **Create:** `opsis queue init shots.json --dir /mnt/shared/job --audio track.mp3 --quality final --json` (add `--stage keyframes` for stills).
+2. **Render:** run one worker on each machine:
+   - Pure Pithos swarm (for example three 16 GB BC-250 boxes): `opsis worker /mnt/shared/job --backend wangp-cli --profile bc250-16g --capable-only --allow-5b-fallback --json`.
+   - Hybrid swarm: BC-250 boxes run `opsis worker /mnt/shared/job --backend wangp-cli --profile bc250-16g --capable-only --json`; the 24 GB desktop runs `opsis worker /mnt/shared/job --backend wangp-cli --capable-only --json`.
+   - Fixed split without a shared folder: run `opsis produce shots.json --backend wangp-cli --profile bc250-16g --allow-5b-fallback --shard 1/3` (then `2/3`, `3/3`) with separate output directories. The same `--shard` works for `opsis keyframes`. Combine the `shots/` folders and `shard-*.json` receipts, then run `opsis assemble`.
+   - Dual-GPU machine: `opsis produce shots.json --backend wangp-cli --gpus 0,1 --json` or `opsis keyframes shots.json --backend wangp-cli --gpus 0,1 --json`.
+3. **Check:** `opsis queue status /mnt/shared/job --json`. Rerun a worker to retry failed shots.
+4. **Finish:** `opsis queue finish /mnt/shared/job --json`. Review `renders/contact-sheet.jpg` (or `keyframes/contact-sheet.jpg`).
+
 ## Shot preview
 
 Before a full-song render, check a few shots:

@@ -334,6 +334,7 @@ def generate_keyframes(
     ollama_url: str | None = None,
     restore_ollama: bool = True,
     max_attempts: int = 2,
+    shard: str | None = None,
 ) -> tuple[dict[str, Any], int]:
     from opsis.qa_loop import select_preview_shots
     from opsis.storyboard import prepare_board
@@ -343,6 +344,13 @@ def generate_keyframes(
     board = validate_storyboard(load_json(board_path))
     board, persona_report = prepare_board(board, storyboard_dir=storyboard_dir, persona=persona, look=look)
     selected, preview = select_preview_shots(board, test_count=test_count, shot_ids=shot_ids)
+    shard_pair = None
+    if shard is not None:
+        from opsis.distributed import parse_shard, shard_shots
+
+        shard_pair = parse_shard(shard)
+        shard_ids = {str(s["id"]) for s in shard_shots(board["shots"], shard_pair)}
+        selected = [s for s in selected if str(s["id"]) in shard_ids]
     name = backend_name or "wangp-cli"
     if name == "auto":
         name = "wangp-cli"
@@ -437,6 +445,37 @@ def generate_keyframes(
                 "vram": vram or {},
             },
         )
+        if shard_pair:
+            from opsis.distributed import write_json
+
+            label = f"shard-{shard_pair[0]}-of-{shard_pair[1]}"
+            ids = [str(s["id"]) for s in selected]
+            manifest["shard"] = {"index": shard_pair[0], "count": shard_pair[1], "shot_ids": ids}
+            manifest["keyframes"] = {sid: records[sid] for sid in ids if sid in records}
+            manifest["failed_shots"] = [sid for sid in failed if sid in set(ids)]
+            manifest["outputs"] = {
+                f"{sid}.png": outputs[f"{sid}.png"] for sid in ids if f"{sid}.png" in outputs
+            }
+            if final and ids:
+                from opsis.contact_sheet import Tile, render_tiles
+
+                try:
+                    sheet = f"contact-sheet-{label}.jpg"
+                    tiles = [
+                        Tile(
+                            sid,
+                            out / f"{sid}.png" if (out / f"{sid}.png").is_file() else None,
+                            "image",
+                            failed=(records.get(sid) or {}).get("status") == "failed",
+                        )
+                        for sid in ids
+                    ]
+                    aspect = float(board.get("width") or 16) / float(board.get("height") or 9)
+                    render_tiles(tiles, out / sheet, aspect=aspect)
+                    manifest["outputs"]["contact_sheet"] = sheet
+                except Exception as exc:  # noqa: BLE001
+                    manifest["contact_sheet_warning"] = redact_text(str(exc))[:300]
+            return write_json(out / f"{label}.json", manifest) and read_manifest(out / f"{label}.json")
         if final:
             auto_contact_sheet(manifest, out, out, board=board)
         write_manifest(manifest, out / "manifest.json")
@@ -530,7 +569,10 @@ def generate_keyframes(
         "reachable": vram_report.get("reachable"),
         "skipped": bool(vram_report.get("skipped")),
     }
-    any_failed = any((r or {}).get("status") == "failed" for r in records.values())
+    if shard_pair:
+        any_failed = any((records.get(str(s["id"])) or {}).get("status") == "failed" for s in selected)
+    else:
+        any_failed = any((r or {}).get("status") == "failed" for r in records.values())
     manifest = save("failed" if any_failed else "passed", vram=vram, final=True)
     selected_failed = any(
         (records.get(str(s["id"])) or {}).get("status") == "failed" for s in selected
