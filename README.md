@@ -12,6 +12,8 @@ Opsis is a thin, local-first orchestrator. It does **not** reimplement a video e
 
 It is meant to sit beside [Pithos](https://github.com/BuboTheWise/Pithos), [Kryptos](https://github.com/BuboTheWise/Kryptos), [Pinax](https://github.com/BuboTheWise/Pinax), [Polygraph](https://github.com/BuboTheWise/Polygraph), and [Aedifico](https://github.com/BuboTheWise/Aedifico). A small orchestrator can plan the shots; a 24 GB GPU host renders them.
 
+**New here? Start with [How Opsis Works](docs/HOW-IT-WORKS.md)**, a plain-English tour of the seven pipeline stages, with a diagram.
+
 ## Quickstart
 
 ```bash

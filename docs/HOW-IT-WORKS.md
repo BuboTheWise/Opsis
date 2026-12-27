@@ -1,0 +1,121 @@
+# How Opsis Works
+
+![Opsis pipeline: from song to finished music video](diagrams/pipeline.svg)
+
+Diagram source: [diagrams/pipeline.d2](diagrams/pipeline.d2). Regenerate with `d2 --theme=200 --pad=32 docs/diagrams/pipeline.d2 docs/diagrams/pipeline.svg`.
+
+This is the plain-English tour of Opsis. You do not need to know how video models work to follow it. For commands and flags, see the [README](../README.md).
+
+## The mental model: making a film
+
+Think of Opsis as a small film crew that works for you, all on your own computer:
+
+| Film crew | Opsis stage | In one sentence |
+|---|---|---|
+| Director's storyboard | 1. Storyboard & Audio | Plan every shot of the song before anything is filmed. |
+| Stage prep | 2. Media & Persona Prep | Gather the pictures and sound each shot needs. |
+| Clear the stage | 3. Hardware & VRAM Handoff | Free the graphics card so the video model has all the room. |
+| Camera roll | 4. Shot Rendering | Film each shot, one at a time. |
+| Dailies review | 5. Automated QA & Self-Healing | Watch each take, and reshoot the bad ones. |
+| Final cut | 6. Clean Assembly & Export | Join the good takes, add the song, and export a clean file. |
+| Production notes | 7. Hardware Scorecard | Write down how fast each machine was, without saying whose machine it is. |
+
+Opsis does not draw the pictures itself. The actual video engine is [WanGP](https://github.com/deepbeepmeep/Wan2GP), which runs the open Wan 2.2 models. Opsis is the organizer around it: it plans, prepares, checks, retries, and assembles.
+
+## The seven stages
+
+### 1. Storyboard & Audio
+
+You start with two things: the **song** (your audio track) and a **storyboard** file called `shots.json`.
+
+The storyboard is a shot-by-shot script. For each shot it says when the shot starts and ends in the song, how the camera moves, the lighting and mood, what a character wears, and whether a character (a **persona**) appears or sings in that shot. `opsis storyboard` can build a first draft from a song's timing and lyrics, and you or an agent can edit it afterwards.
+
+### 2. Media & Persona Prep
+
+Before the graphics card does any work, Opsis checks what each shot needs and gathers it:
+
+- **Character reference.** If a shot features a persona, Opsis attaches that character's reference portrait (the face sheet), so the same face shows up from shot to shot. Personas are stored in a local cache, so after the first download this works offline.
+- **Audio slicing.** If a shot is a singing close-up, Opsis cuts out just that shot's slice of the vocal track (or of the full song if no separate vocal track exists), so the lip-sync model hears only the part it has to match.
+- **Automatic fallback.** Some shots ask to animate a starting picture (image-to-video). If that picture is missing, Opsis switches the shot to text-to-video instead of animating an empty black frame. Singing shots are never switched this way, because they need the portrait.
+
+What was attached, and why, is written down next to each shot, so you can always see what the engine was given.
+
+### 3. Hardware & VRAM Handoff
+
+Graphics cards have a limited amount of fast memory (VRAM), and video models are hungry. On the same machine, a chat model (for example one loaded by Ollama) may already be using that memory.
+
+So Opsis:
+
+1. **Detects your GPU** and picks a matching memory profile, from a 16 GB BC-250 up to a 24 GB card such as an RTX 3090.
+2. **Asks Ollama to let go of its models** (`keep_alive: 0`), so the video model gets the memory to itself. On a 16 GB BC-250 this happens before every render attempt, because there is no spare room.
+3. Afterwards, it can load the chat models back again.
+
+### 4. Shot Rendering via Wan2GP
+
+Opsis hands Wan2GP one small job file per shot, with the right model for that moment, and renders shots one at a time. See the table below for the four rendering modes.
+
+You can render a quick preview first: `--test 1` renders only the first shot, `--shots 001,032` renders chosen shots, and `--quality draft` renders smaller and faster while you check the look.
+
+### 5. Automated QA & Self-Healing Loop
+
+Every finished clip is checked automatically, the way a film crew reviews the day's footage ("dailies"). Opsis looks for:
+
+- broken or missing video files,
+- all-black frames,
+- frozen clips where nothing moves,
+- harsh flicker,
+- the wrong length, size, or frame rate.
+
+If a shot fails, Opsis changes the random seed and adjusts the motion prompt or guidance for that shot only, then tries again, up to **3 attempts** in total. Only the failed shot is redone.
+
+If the problem is a **configuration error**, such as a model name the engine does not know, retrying cannot help. Opsis stops that shot after the first attempt instead of wasting graphics-card time.
+
+If a shot still fails after all attempts, Opsis does not assemble or ship the video. It writes down what failed and what to do next in `manifest.json`.
+
+### 6. Clean Assembly & Export
+
+Once every shot passes, Opsis:
+
+1. trims each clip to its planned length and puts the clips in storyboard order,
+2. adds your original song as the soundtrack,
+3. optionally burns in timed lyrics (`--burn-lyrics`),
+4. strips identifying metadata from the file,
+5. writes `final.mp4` and a `manifest.json` receipt that records every attempt, file fingerprints, and the settings used.
+
+Finished videos carry **no watermark**.
+
+### 7. OPSEC-Clean Hardware Scorecard
+
+Every `opsis produce` run also writes `metrics.json` in the renders folder: how long each shot took, the speed per step, and peak memory use when it can be read.
+
+`opsis score record` copies scrubbed versions of those numbers into `results/*.json`, and `opsis score leaderboard --write` rebuilds [`SCORECARD.md`](../SCORECARD.md), which compares machines such as a BC-250 and an RTX 3090 side by side. The records keep only the GPU product name, memory sizes, software versions, render settings, and timings.
+
+## The four rendering modes
+
+| Mode | WanGP model | What it does | When it is used |
+|---|---|---|---|
+| **Text-to-Video** (`t2v`) | `t2v_2_2` (Wan 2.2 14B) | Builds a moving scene from the written prompt alone. | Atmosphere, landscapes, and establishing shots with no starting picture. Also the fallback when an image-to-video shot has no picture. |
+| **Image-to-Video** (`i2v`) | `i2v_2_2` (Wan 2.2 14B) | Animates a starting picture, keeping its framing and look. | Shots that start from a keyframe or a character portrait, where identity and composition should stay locked. |
+| **Lip-sync** (`infinitetalk`) | `infinitetalk` (InfiniteTalk on the Wan 2.1 14B base) | Animates a portrait to a slice of vocal audio, so mouth and head motion follow the singing. | Singing close-ups. Storyboards that ask for the Wan 2.2 speech-to-video model are routed here, because the pinned WanGP does not include that model. |
+| **Hybrid 5B** (`ti2v`) | `ti2v_2_2` (Wan 2.2 TI2V-5B) | One compact model that handles both text-guided and image-guided shots. | The default on a 16 GB BC-250 and other smaller GPUs, where the 14B models are too heavy. |
+
+The 14B modes give the richest results on 24 GB cards. The 5B hybrid keeps the same workflow working on 16 GB hardware.
+
+## Built for the smallest machine first
+
+Opsis is designed so the **lowest common denominator** can run the whole job: a standalone **16 GB BC-250** Pithos box, driven by a small local language model.
+
+- **Simple, predictable commands.** Each job is one high-level verb (`opsis storyboard`, `opsis produce`, `opsis qa`, `opsis assemble`, `opsis score`), and every verb can answer in `--json`, so a small model does not have to invent ffmpeg commands.
+- **Clear failure messages.** Each failed check comes with a short hint and a list of next actions, so a small model knows what to fix.
+- **Automatic memory handoff.** Ollama is unloaded before rendering, which matters most when 16 GB is shared by everything on the box.
+- **A compact model.** The 5B hybrid fits 16 GB, and the offline install can carry its weights so an air-gapped box never needs the network.
+
+The same commands scale up without changes. On a 24 GB card, Opsis picks the larger 14B models and a memory profile that keeps more of the model on the card. A machine with no suitable GPU can still plan, check, and assemble, and hand the rendering to a GPU machine.
+
+## Privacy and OPSEC by design
+
+- **No watermarks** on finished videos.
+- **Metadata stripped.** Assembly removes container and encoder tags, including chapter data.
+- **Scrubbed receipts.** `manifest.json` stores relative or redacted paths, not home folders, usernames, or hostnames.
+- **Scrubbed scorecards.** Shared `results/*.json` records and `SCORECARD.md` leave out hostnames, usernames, home paths, email addresses, IP addresses, prompts, shot ids, and project names. `opsis score validate` rejects records that contain them.
+- **Local-first.** Rendering happens on your own hardware. After the models and personas are downloaded, the workflow can run offline.

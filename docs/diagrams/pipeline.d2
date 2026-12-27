@@ -1,0 +1,136 @@
+direction: down
+
+title: |md
+  # Opsis Pipeline: From Song to Finished Music Video
+  Seven stages. One deterministic CLI verb per job, so a small local model can drive the whole flow.
+| {
+  near: top-center
+  style.font-size: 30
+}
+
+s1: |md
+  ### 1 · Storyboard & Audio
+  **The director's storyboard**
+  - Audio track (the song)
+  - `shots.json`: shot-by-shot plan with timestamps,
+    camera motion, mood, wardrobe, and who appears or sings
+| {
+  style.fill: "#1f3a5f"
+  style.stroke: "#6fb1ff"
+  style.font-color: "#f2f6ff"
+  style.stroke-width: 3
+}
+
+s2: "2 · Media & Persona Prep  (stage prep)" {
+  grid-columns: 3
+  grid-gap: 30
+  style.fill: "#141a24"
+  style.stroke: "#4a5870"
+  style.font-color: "#c9d4e8"
+
+  persona: "Character reference\nAttach the persona face sheet\nso the character looks the same\nacross shots" {
+    style.fill: "#1e3f3a"
+    style.stroke: "#5fd3b5"
+    style.font-color: "#f2f6ff"
+  }
+  audio: "Audio slicing\nCut just this shot's window\nof the vocal stem\n(or the master track)" {
+    style.fill: "#1e3f3a"
+    style.stroke: "#5fd3b5"
+    style.font-color: "#f2f6ff"
+  }
+  fallback: "I2V -> T2V fallback\nImage-to-video shot with no\nkeyframe on disk? Switch it to\ntext-to-video, never a black frame" {
+    style.fill: "#1e3f3a"
+    style.stroke: "#5fd3b5"
+    style.font-color: "#f2f6ff"
+  }
+}
+
+s3: |md
+  ### 3 · Hardware & VRAM Handoff
+  **Clear the stage**
+  - Detect the GPU and pick its memory profile
+  - Ask Ollama to unload resident models (`keep_alive: 0`)
+  - 16 GB BC-250 and 24 GB GPUs get the full VRAM for video
+| {
+  style.fill: "#3d2f55"
+  style.stroke: "#b79cff"
+  style.font-color: "#f2f6ff"
+}
+
+s4: "4 · Shot Rendering via Wan2GP  (camera roll, one shot at a time)" {
+  grid-columns: 4
+  grid-gap: 30
+  style.fill: "#141a24"
+  style.stroke: "#4a5870"
+  style.font-color: "#c9d4e8"
+
+  t2v: "t2v\nText-to-Video\nScene built from\nthe prompt alone" {
+    style.fill: "#4a3418"
+    style.stroke: "#f0b35a"
+    style.font-color: "#fff6e8"
+  }
+  i2v: "i2v\nImage-to-Video\nAnimates a keyframe\nor character portrait" {
+    style.fill: "#4a3418"
+    style.stroke: "#f0b35a"
+    style.font-color: "#fff6e8"
+  }
+  talk: "infinitetalk\nLip-sync\nPortrait + sliced vocal\naudio drive the singing" {
+    style.fill: "#4a3418"
+    style.stroke: "#f0b35a"
+    style.font-color: "#fff6e8"
+  }
+  ti2v: "ti2v 5B\nHybrid\nCompact model for the\n16 GB BC-250" {
+    style.fill: "#4a3418"
+    style.stroke: "#f0b35a"
+    style.font-color: "#fff6e8"
+  }
+}
+
+s5: |md
+  ### 5 · Automated QA & Self-Healing Loop
+  **Dailies review**
+  - Checks: broken files, black frames, frozen clips, flicker, wrong length/size/fps
+  - Fails: retry up to 3x with a new seed and adjusted prompt hints
+  - Config errors (unknown model type): stop after 1 attempt
+| {
+  style.fill: "#4a1f2b"
+  style.stroke: "#f08aa0"
+  style.font-color: "#fff0f3"
+}
+
+s6: |md
+  ### 6 · Clean Assembly & Export
+  **Final cut**
+  - Stitch clips in storyboard order, mux the original audio
+  - Optional lyric burn-in
+  - Strip metadata, no watermarks
+  - Output: `final.mp4` + `manifest.json` receipt
+| {
+  style.fill: "#173524"
+  style.stroke: "#62c98a"
+  style.font-color: "#f2f6ff"
+}
+
+s7: |md
+  ### 7 · OPSEC-Clean Hardware Scorecard
+  **Production notes**
+  - `metrics.json` -> `results/*.json` -> `SCORECARD.md`
+  - Compare BC-250 vs RTX 3090 and other GPUs side by side
+  - Scrubbed: no hostnames, usernames, paths, prompts, or project names
+| {
+  style.fill: "#23304a"
+  style.stroke: "#8fa6d6"
+  style.font-color: "#f2f6ff"
+}
+
+s1 -> s2
+s2 -> s3
+s3 -> s4
+s4 -> s5: each clip
+s5 -> s4: retry failed shot {
+  style.stroke: "#f08aa0"
+  style.stroke-dash: 4
+  style.font-color: "#f08aa0"
+}
+s5 -> s6: all shots pass
+s6 -> s7
