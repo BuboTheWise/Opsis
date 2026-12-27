@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -136,6 +137,100 @@ def _escape_filter_path(path: Path) -> str:
     return text.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
 
 
+# Upper bound on gentle slow-motion when a clip is shorter than its storyboard slot
+# (draft renders are capped to one Wan window, ~5.06 s, for shots up to ~9 s).
+MAX_SLOWDOWN = 2.5
+# Clips within this many seconds of their slot are treated as long enough (trim only).
+TIMING_TOLERANCE_S = 0.05
+
+
+def probe_duration_s(path: str | Path) -> float | None:
+    """Return the video stream duration in seconds (format duration as fallback), or None."""
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=duration:format=duration",
+                "-of", "json",
+                str(path),
+            ],
+            check=False, capture_output=True, text=True, timeout=60,
+        )
+        info = json.loads(proc.stdout or "{}")
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    candidates = [s.get("duration") for s in info.get("streams") or []]
+    candidates.append((info.get("format") or {}).get("duration"))
+    for value in candidates:
+        try:
+            dur = float(value)
+        except (TypeError, ValueError):
+            continue
+        if dur > 0:
+            return dur
+    return None
+
+
+def slot_duration_s(shot: dict[str, Any]) -> float:
+    """Storyboard slot length for a shot: end_s - start_s, falling back to duration_s."""
+    try:
+        slot = float(shot["end_s"]) - float(shot["start_s"])
+    except (KeyError, TypeError, ValueError):
+        slot = 0.0
+    if slot <= 0:
+        slot = float(shot.get("duration_s") or 0.0)
+    return slot
+
+
+def slot_frame_count(shot: dict[str, Any], fps: int, target_dur: float) -> int:
+    """Frames for a shot, counted from absolute storyboard boundaries.
+
+    Using round(end_s * fps) - round(start_s * fps) makes per-shot rounding
+    cancel out, so the concatenated timeline stays locked to the song instead
+    of losing a fraction of a frame on every cut.
+    """
+    try:
+        frames = int(round(float(shot["end_s"]) * fps) - round(float(shot["start_s"]) * fps))
+    except (KeyError, TypeError, ValueError):
+        frames = 0
+    if frames <= 0:
+        frames = int(round(target_dur * fps))
+    return max(1, frames)
+
+
+def timing_filters(actual_dur: float | None, target_dur: float, fps: int) -> list[str]:
+    """Filters that stretch a clip shorter than its slot up to exactly target_dur.
+
+    Returns [] when the clip is long enough (it is trimmed with -t instead).
+    Otherwise applies setpts slow-motion (at most MAX_SLOWDOWN x); hold_filters then
+    holds the last frame with tpad when the slowed clip is still short. A small extra
+    cloned tail covers frame rounding; -frames:v cuts to the slot.
+    """
+    if actual_dur is None or actual_dur <= 0:
+        return []
+    if actual_dur >= target_dur - TIMING_TOLERANCE_S:
+        return []
+    scale = min(target_dur / actual_dur, MAX_SLOWDOWN)
+    return [f"setpts={scale:.6f}*PTS"]
+
+
+def hold_filters(actual_dur: float | None, target_dur: float, fps: int) -> list[str]:
+    """Clone-pad the tail so a retimed clip reaches target_dur.
+
+    Must run after the fps filter: tpad placed before fps loses its padded
+    frames. The pad covers whatever the (at most MAX_SLOWDOWN x) slow-motion
+    did not fill, plus a small tail for frame rounding; -frames:v cuts to the slot.
+    """
+    if not timing_filters(actual_dur, target_dur, fps):
+        return []
+    scale = min(target_dur / float(actual_dur), MAX_SLOWDOWN)
+    slowed = float(actual_dur) * scale
+    remaining = max(0.0, target_dur - slowed)
+    pad = remaining + max(2.0 / max(1, fps), 0.1)
+    return [f"tpad=stop_mode=clone:stop_duration={pad:.3f}"]
+
+
 def assemble_video(
     storyboard: dict[str, Any],
     clips: dict[str, Path],
@@ -165,18 +260,27 @@ def assemble_video(
         if src is None or not Path(src).exists():
             raise FileNotFoundError(f"missing clip for {sid}")
         dest = work / f"{sid}.trim.mp4"
-        dur = float(shot["duration_s"])
+        # Lock every shot to its exact storyboard slot (end_s - start_s) so
+        # short draft clips (one Wan window) cannot drift earlier than the
+        # lyrics or let -shortest cut the song off.
+        dur = slot_duration_s(shot)
+        actual = probe_duration_s(src)
+        vf = timing_filters(actual, dur, fps) + [
+            # Fit mixed aspect ratios (InfiniteTalk buckets to the portrait)
+            # inside the storyboard frame and pad the rest, instead of stretching.
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease",
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black",
+            f"fps={fps}",
+            # After fps: hold the last frame when slow-motion alone cannot fill the slot.
+            *hold_filters(actual, dur, fps),
+            "format=yuv420p",
+        ]
+        frames = slot_frame_count(shot, fps, dur)
         _run([
             "ffmpeg", "-y", "-v", "error",
             "-i", str(src),
-            "-t", f"{dur:.3f}",
-            # Fit mixed aspect ratios (InfiniteTalk buckets to the portrait)
-            # inside the storyboard frame and pad the rest, instead of stretching.
-            "-vf", (
-                f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,"
-                f"fps={fps},format=yuv420p"
-            ),
+            "-frames:v", str(frames),
+            "-vf", ",".join(vf),
             "-an",
             "-c:v", "libx264", "-preset", "ultrafast",
             "-map_metadata", "-1",

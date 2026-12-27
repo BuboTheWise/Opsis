@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 from opsis.assemble import assemble_video
+from opsis.provenance import safe_relpath
 from opsis.doctor import format_doctor, run_doctor
 from opsis.hardware import HardwareError, format_profiles, profiles_report
 from opsis.qa import evaluate_shot
@@ -240,39 +242,122 @@ def cmd_produce(args: argparse.Namespace) -> int:
     return code
 
 
+_ATTEMPT_RE = re.compile(r"-a(\d+)\.mp4$")
+
+
+def _find_produce_manifest(clips_dir: Path) -> Path | None:
+    """Produce manifest for a clips dir: inside it, or beside it when given <renders>/shots."""
+    for candidate in (clips_dir / "manifest.json", clips_dir.parent / "manifest.json"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _resolve_manifest_output(output: str, clips_dir: Path, manifest_dir: Path) -> Path | None:
+    raw = Path(output)
+    options = [raw] if raw.is_absolute() else [
+        manifest_dir / raw,
+        clips_dir / raw,
+        clips_dir.parent / raw,
+        clips_dir / raw.name,
+    ]
+    for option in options:
+        if option.is_file():
+            return option
+    return None
+
+
+def _latest_attempt_clip(sid: str, clips_dir: Path) -> Path | None:
+    """Newest rendered attempt shot-NNN-aK.mp4 (highest K), else any shot-NNN*.mp4."""
+    candidates: list[Path] = []
+    for folder in (clips_dir, clips_dir / "shots"):
+        if folder.is_dir():
+            candidates.extend(
+                p for p in folder.glob(f"{sid}*.mp4")
+                if p.is_file() and (p.name == f"{sid}.mp4" or p.name.startswith((f"{sid}-", f"{sid}_")))
+            )
+    if not candidates:
+        return None
+    attempts = []
+    for path in candidates:
+        match = _ATTEMPT_RE.search(path.name)
+        if match and path.name.startswith(sid):
+            attempts.append((int(match.group(1)), path.name, path))
+    if attempts:
+        return max(attempts)[2]
+    return sorted(candidates)[-1]
+
+
+def select_assembly_clips(
+    board: dict[str, Any],
+    clips_dir: Path,
+    *,
+    allow_best_effort: bool = False,
+) -> tuple[dict[str, Path], dict[str, str], str | None]:
+    """Pick one clip per shot for opsis assemble.
+
+    Preference per shot: the attempt that passed QA in the produce manifest;
+    otherwise (best-effort runs) the last attempt the manifest recorded with a
+    clip on disk; otherwise the highest-numbered shot-NNN-aK.mp4 on disk.
+    Returns (clips, sources, refusal) where refusal is an error string or None.
+    """
+    clips: dict[str, Path] = {}
+    sources: dict[str, str] = {}
+    passed: dict[str, str] = {}
+    last_recorded: dict[str, str] = {}
+    manifest_dir = clips_dir
+    manifest_in = _find_produce_manifest(clips_dir)
+    if manifest_in is not None:
+        manifest_dir = manifest_in.parent
+        man = load_json(manifest_in)
+        if man.get("status") == "failed" and not allow_best_effort:
+            return {}, {}, "produce manifest status is failed"
+        for attempt in man.get("attempts") or []:
+            sid = attempt.get("shot_id")
+            output = attempt.get("output")
+            if not sid or not output:
+                continue
+            last_recorded[sid] = output
+            if attempt.get("status") == "passed":
+                passed[sid] = output
+    for shot in board["shots"]:
+        sid = shot["id"]
+        if sid in passed:
+            found = _resolve_manifest_output(passed[sid], clips_dir, manifest_dir)
+            if found is not None:
+                clips[sid] = found
+                sources[sid] = "manifest:passed"
+                continue
+        if sid in last_recorded:
+            found = _resolve_manifest_output(last_recorded[sid], clips_dir, manifest_dir)
+            if found is not None:
+                clips[sid] = found
+                sources[sid] = "manifest:last-attempt"
+                continue
+        found = _latest_attempt_clip(sid, clips_dir)
+        if found is not None:
+            clips[sid] = found
+            sources[sid] = "latest-attempt"
+    return clips, sources, None
+
+
 def cmd_assemble(args: argparse.Namespace) -> int:
     try:
         board = validate_storyboard(load_json(args.storyboard))
         clips_dir = Path(args.clips_dir)
-        clips: dict[str, Path] = {}
-        manifest_in = clips_dir / "manifest.json"
-        chosen: dict[str, str] = {}
-        if manifest_in.exists():
-            man = load_json(manifest_in)
-            if man.get("status") == "failed" and not args.allow_best_effort:
-                payload = {
-                    "ok": False,
-                    "error": "produce manifest status is failed",
-                    "next_actions": man.get("next_actions") or ["Rerun opsis produce until every shot passes QA."],
-                }
-                _print(payload, args.json)
-                return 3
-            for attempt in man.get("attempts") or []:
-                if attempt.get("status") == "passed" and attempt.get("output"):
-                    chosen[attempt["shot_id"]] = attempt["output"]
-        for shot in board["shots"]:
-            sid = shot["id"]
-            if sid in chosen:
-                clips[sid] = clips_dir / chosen[sid] if not Path(chosen[sid]).is_absolute() else Path(chosen[sid])
-                # outputs are stored relative to the produce out dir, which is clips_dir or its parent
-                if not clips[sid].exists():
-                    alt = clips_dir.parent / chosen[sid]
-                    if alt.exists():
-                        clips[sid] = alt
-            if sid not in clips or not clips[sid].exists():
-                candidates = sorted(clips_dir.glob(f"{sid}*.mp4")) + sorted((clips_dir / "shots").glob(f"{sid}*.mp4"))
-                if candidates:
-                    clips[sid] = candidates[-1]
+        clips, sources, refusal = select_assembly_clips(
+            board, clips_dir, allow_best_effort=args.allow_best_effort
+        )
+        if refusal:
+            man_path = _find_produce_manifest(clips_dir)
+            man = load_json(man_path) if man_path else {}
+            payload = {
+                "ok": False,
+                "error": refusal,
+                "next_actions": man.get("next_actions") or ["Rerun opsis produce until every shot passes QA."],
+            }
+            _print(payload, args.json)
+            return 3
         manifest = assemble_video(
             board,
             clips,
@@ -281,6 +366,10 @@ def cmd_assemble(args: argparse.Namespace) -> int:
             manifest_path=args.manifest,
             burn_lyrics=args.burn_lyrics,
         )
+        manifest["clip_sources"] = {
+            sid: {"clip": safe_relpath(path, clips_dir if clips_dir in path.parents else path.parent), "source": sources.get(sid)}
+            for sid, path in clips.items()
+        }
     except (SchemaError, FileNotFoundError, RuntimeError, OSError, ValueError) as exc:
         payload = {"ok": False, "error": str(exc), "next_actions": ["Pass --clips-dir with one passing clip per shot."]}
         _print(payload, args.json)
