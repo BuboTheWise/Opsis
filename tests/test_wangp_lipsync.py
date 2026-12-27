@@ -89,11 +89,12 @@ def test_lipsync_exports_reference_image_and_audio(tmp_path: Path, quality: str,
     assert metrics["model"] == "wan2.2-s2v-14b"
 
 
-def test_lipsync_without_portrait_does_not_fall_back_to_t2v() -> None:
+def test_lipsync_without_portrait_falls_back_to_t2v() -> None:
     shot = _shot()
     settings = wangp_settings_for_shot(shot, _board(shot), quality="draft")
-    assert settings["model_type"] == "infinitetalk"
+    assert settings["model_type"] == "t2v_2_2"
     assert "image_refs" not in settings
+    assert settings["fps"] == 16
 
 
 @pytest.mark.parametrize("detail", [

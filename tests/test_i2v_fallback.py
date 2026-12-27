@@ -87,7 +87,7 @@ def test_i2v_without_image_start_falls_back_to_t2v(tmp_path: Path, capsys) -> No
     assert notes["model_fallback"] == {"from": "i2v_2_2", "to": "t2v_2_2", "reason": "no image_start"}
     assert any("falling back from i2v_2_2 -> t2v_2_2" in w for w in notes["warnings"])
     err = capsys.readouterr().err
-    assert "[opsis] shot-001: no image_start found on disk; falling back from i2v_2_2 -> t2v_2_2" in err
+    assert "[opsis] shot-001: no scene keyframe on disk; falling back from i2v_2_2 -> t2v_2_2" in err
 
 
 def test_i2v_with_keyframe_stays_i2v(tmp_path: Path) -> None:
@@ -103,9 +103,16 @@ def test_i2v_with_keyframe_stays_i2v(tmp_path: Path) -> None:
     assert "model_fallback" not in notes
 
 
-def test_persona_shot_uses_cached_portrait_and_stays_i2v(monkeypatch, tmp_path: Path) -> None:
+SKIP_WARNING = (
+    "persona face_sheet is a multi-panel reference sheet; skipping as direct "
+    "video image_start (generate per-shot keyframe first)"
+)
+
+
+def test_persona_shot_without_keyframe_skips_face_sheet_and_falls_back_to_t2v(monkeypatch, tmp_path: Path, capsys) -> None:
     monkeypatch.setenv("OPSIS_CACHE_DIR", str(tmp_path / "cache"))
     persona_dir = _cache_persona(tmp_path / "cache", "claudia")
+    assert (persona_dir / "face.png").is_file()
     project = tmp_path / "project"
     project.mkdir()
     board = _board(
@@ -115,26 +122,83 @@ def test_persona_shot_uses_cached_portrait_and_stays_i2v(monkeypatch, tmp_path: 
     prepared, report = prepare_board(board, storyboard_dir=project)
     assert report["personas"]["claudia"]["found"] is True
     settings, notes, _ = _export(tmp_path, prepared, prepared["shots"][0])
-    assert notes["image_start_source"] == "persona face_sheet"
-    assert Path(notes["image_start"]) == (persona_dir / "face.png").resolve()
-    assert settings["model_type"] == "i2v_2_2"
-    assert Path(settings["image_start"]) == (persona_dir / "face.png").resolve()
-    assert "model_fallback" not in notes
+    assert notes["image_start"] is None
+    assert notes["image_start_source"] is None
+    assert SKIP_WARNING in notes["warnings"]
+    assert settings["model_type"] == "t2v_2_2"
+    assert "image_start" not in settings
+    assert "image_refs" not in settings
+    assert "face.png" not in json.dumps(settings)
+    # The persona identity still reaches the prompt.
+    assert "dark bob" in settings["prompt"]
+    assert notes["model_fallback"] == {"from": "i2v_2_2", "to": "t2v_2_2", "reason": "no image_start"}
+    err = capsys.readouterr().err
+    assert "[opsis] shot-032: no scene keyframe on disk; falling back from i2v_2_2 -> t2v_2_2" in err
 
 
-def test_persona_lipsync_shot_keeps_portrait_and_s2v(monkeypatch, tmp_path: Path) -> None:
+def test_persona_lipsync_shot_without_keyframe_falls_back_to_t2v(monkeypatch, tmp_path: Path, capsys) -> None:
     monkeypatch.setenv("OPSIS_CACHE_DIR", str(tmp_path / "cache"))
-    persona_dir = _cache_persona(tmp_path / "cache", "claudia")
+    _cache_persona(tmp_path / "cache", "claudia")
     project = tmp_path / "project"
     project.mkdir()
     board = _board([_shot("shot-032", persona="claudia", mode="s2v", lip_sync=True, model="wan2.2-s2v-14b")])
     prepared, _ = prepare_board(board, storyboard_dir=project)
+    backend = WanGPCliBackend(wangp_dir=tmp_path / "no-wangp", work_dir=tmp_path / "work")
+    backend.quality = "draft"
+    queue = tmp_path / "work" / "shots" / "shot-032-a1.wangp.json"
+    backend.export_queue(prepared["shots"][0], prepared, queue)
+    settings = json.loads(queue.read_text(encoding="utf-8"))
+    notes = json.loads(queue.with_name("shot-032-a1.opsis-attachments.json").read_text(encoding="utf-8"))
+    assert notes["image_start"] is None
+    assert SKIP_WARNING in notes["warnings"]
+    assert settings["model_type"] == "t2v_2_2"
+    for leaked in ("image_start", "image_refs", "audio_guide", "audio_prompt_type", "video_prompt_type", "image_prompt_type"):
+        assert leaked not in settings, leaked
+    assert "face.png" not in json.dumps(settings)
+    assert settings["fps"] == 16
+    assert settings["force_fps"] == "16"
+    assert settings["resolution"] == "832x480"
+    assert settings["num_inference_steps"] == 12
+    assert settings["video_length"] == 81
+    assert "dark bob" in settings["prompt"]
+    assert notes["model_fallback"] == {"from": "infinitetalk", "to": "t2v_2_2", "reason": "no image_start"}
+    err = capsys.readouterr().err
+    assert "[opsis] shot-032: no scene keyframe on disk; falling back from infinitetalk -> t2v_2_2" in err
+    from opsis.backends import wangp_qa_expectations
+
+    expected = wangp_qa_expectations(prepared["shots"][0], prepared, "draft")
+    assert expected["expected_fps"] == 16.0
+    assert expected["expected_duration_s"] == 81 / 16.0
+
+
+def test_persona_lipsync_shot_with_keyframe_stays_infinitetalk(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("OPSIS_CACHE_DIR", str(tmp_path / "cache"))
+    _cache_persona(tmp_path / "cache", "claudia")
+    project = tmp_path / "project"
+    (project / "keyframes").mkdir(parents=True)
+    (project / "keyframes" / "shot-032.png").write_bytes(PNG)
+    board = _board([_shot("shot-032", persona="claudia", mode="s2v", lip_sync=True, model="wan2.2-s2v-14b")])
+    prepared, _ = prepare_board(board, storyboard_dir=project)
     settings, notes, _ = _export(tmp_path, prepared, prepared["shots"][0])
-    assert [Path(p) for p in settings["image_refs"]] == [(persona_dir / "face.png").resolve()]
     assert settings["model_type"] == "infinitetalk"
-    assert settings["image_prompt_type"] == ""
+    assert [Path(p).name for p in settings["image_refs"]] == ["shot-032.png"]
     assert settings["video_prompt_type"] == "KI"
-    assert "image_start" not in settings
+    assert settings["fps"] == 25
+    assert "model_fallback" not in notes
+    assert notes["image_start_source"] == "shot keyframe_image"
+
+
+def test_persona_i2v_shot_with_keyframe_stays_i2v(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("OPSIS_CACHE_DIR", str(tmp_path / "cache"))
+    _cache_persona(tmp_path / "cache", "claudia")
+    project = tmp_path / "project"
+    (project / "keyframes").mkdir(parents=True)
+    (project / "keyframes" / "shot-032.png").write_bytes(PNG)
+    board = _board([_shot("shot-032", persona="claudia")], persona="claudia")
+    prepared, _ = prepare_board(board, storyboard_dir=project)
+    settings, notes, _ = _export(tmp_path, prepared, prepared["shots"][0])
+    assert settings["model_type"] == "i2v_2_2"
+    assert settings["image_start"].endswith("keyframes/shot-032.png")
     assert "model_fallback" not in notes
 
 

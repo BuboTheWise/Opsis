@@ -34,9 +34,9 @@ The storyboard is a shot-by-shot script. For each shot it says when the shot sta
 
 Before the graphics card does any work, Opsis checks what each shot needs and gathers it:
 
-- **Character reference.** If a shot features a persona, Opsis attaches that character's reference portrait (the face sheet), so the same face shows up from shot to shot. Personas are stored in a local cache, so after the first download this works offline.
+- **Character reference.** If a shot features a persona, Opsis writes that character's description and wardrobe into the shot's prompt. The persona face sheet is a multi-panel reference grid, so it is never handed to a video model as a starting picture; only a real per-shot keyframe (`shot-NNN.png`) is. Personas are stored in a local cache, so after the first download this works offline.
 - **Audio slicing.** If a shot is a singing close-up, Opsis cuts out just that shot's slice of the vocal track (or of the full song if no separate vocal track exists), so the lip-sync model hears only the part it has to match.
-- **Automatic fallback.** Some shots ask to animate a starting picture (image-to-video). If that picture is missing, Opsis switches the shot to text-to-video instead of animating an empty black frame. Singing shots are never switched this way, because they need the portrait.
+- **Automatic fallback.** Some shots ask to animate a starting picture (image-to-video or lip-sync). If no per-shot keyframe exists, Opsis switches the shot to text-to-video with the full character and scene prompt instead of animating an empty black frame or a reference grid.
 
 What was attached, and why, is written down next to each shot, so you can always see what the engine was given.
 

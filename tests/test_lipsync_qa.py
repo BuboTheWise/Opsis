@@ -122,6 +122,8 @@ def test_infinitetalk_draft_caps_one_window() -> None:
     assert draft_frames == 81
     assert fast_frames == 145
     assert final_frames == 145
+    # With a single-frame portrait the shot stays on InfiniteTalk.
+    shot["_attachments"] = {"image_start": "shot-032.png"}
     assert wangp_settings_for_shot(shot, board, quality="draft")["video_length"] == 81
     assert wangp_settings_for_shot(shot, board, quality="final")["video_length"] == final_frames
 

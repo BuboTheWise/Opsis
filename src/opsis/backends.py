@@ -201,10 +201,13 @@ def unknown_wangp_model(detail: str | None) -> str | None:
 # Image-to-video-only WanGP models and the text-to-video model to use instead
 # when no start image could be resolved. ti2v_2_2 (Wan 2.2 TI2V-5B) is hybrid
 # and already runs text-to-video when image_start is absent, so it is not listed.
-# infinitetalk needs its portrait and audio guide for lip-sync, so it is not
-# silently turned into plain text-to-video either.
+# infinitetalk (lip-sync) needs a single-frame portrait; without a per-shot
+# keyframe it would otherwise animate nothing usable, so it falls back to
+# text-to-video with the full composed prompt as well.
 I2V_ONLY_T2V_FALLBACK = {
     "i2v_2_2": "t2v_2_2",
+    "infinitetalk": "t2v_2_2",
+    "s2v_2_2": "t2v_2_2",
 }
 
 
@@ -221,7 +224,7 @@ def i2v_t2v_fallback(model_type: str, image_start: Any) -> str | None:
     if key in I2V_ONLY_T2V_FALLBACK:
         return I2V_ONLY_T2V_FALLBACK[key]
     # Other I2V-only keys (but not hybrid ti2v) fall back to the Wan 2.2 T2V model.
-    if key.startswith("i2v"):
+    if key.startswith("i2v") or key.startswith("s2v"):
         return "t2v_2_2"
     return None
 
@@ -258,9 +261,18 @@ def wangp_settings_for_shot(shot: dict[str, Any], board: dict[str, Any], quality
         settings["model_type"] = fallback
         settings.pop("image_start", None)
         settings.pop("image_prompt_type", None)
+        if model_type in ("infinitetalk", "s2v_2_2") or str(model_type).startswith("s2v"):
+            # Lip-sync shots are planned at InfiniteTalk's 25 fps; the T2V
+            # fallback renders with standard Wan 2.2 16 fps framing.
+            t2v_shot = dict(shot)
+            t2v_shot["model"] = "wan2.2-t2v-a14b"
+            fps, frames = wangp_frame_plan(t2v_shot, board, quality)
+            settings["fps"] = fps
+            settings["force_fps"] = str(fps)
+            settings["video_length"] = frames
         if isinstance(notes, dict):
             warning = (
-                f"no image_start found on disk; falling back from {model_type} -> {fallback}"
+                f"no scene keyframe on disk; falling back from {model_type} -> {fallback}"
             )
             warnings = list(notes.get("warnings") or [])
             if warning not in warnings:
@@ -275,7 +287,7 @@ def wangp_settings_for_shot(shot: dict[str, Any], board: dict[str, Any], quality
         settings["image_start"] = str(image_start)
         settings["image_prompt_type"] = "S"
     audio_guide = attachments.get("audio_guide")
-    if audio_guide:
+    if audio_guide and not fallback:
         settings["audio_guide"] = str(audio_guide)
         settings["audio_prompt_type"] = "A"
     if settings["model_type"] == "infinitetalk":
@@ -307,6 +319,11 @@ def wangp_qa_expectations(shot: dict[str, Any], board: dict[str, Any], quality: 
     storyboard's final size and fps. Assembly scales and converts to the
     storyboard resolution and fps afterwards.
     """
+    fallback = (shot.get("_attachment_notes") or {}).get("model_fallback") or {}
+    if fallback.get("to") == "t2v_2_2":
+        # The clip was rendered by the T2V fallback, so expect Wan 2.2 16 fps framing.
+        shot = dict(shot)
+        shot["model"] = "wan2.2-t2v-a14b"
     fps, frames = wangp_frame_plan(shot, board, quality)
     width, height = wangp_resolution_for(board, quality)
     return {
@@ -373,8 +390,10 @@ def attach_shot_media(
 ) -> dict[str, Any]:
     """Resolve image_start and (for lip-sync shots) a sliced audio_guide for one shot.
 
-    image_start priority: shot keyframe / keyframe_image if the file exists,
-    otherwise the persona face sheet. Lip-sync audio priority: shot
+    image_start is the shot keyframe / keyframe_image if that file exists.
+    A persona face_sheet is a multi-panel reference sheet for a future
+    keyframe-generation stage and is never used as a direct video start
+    frame. Lip-sync audio priority: shot
     audio_slice.path, storyboard vocal_stem, then the audio master.
     Returns notes describing what was attached.
     """
@@ -394,10 +413,10 @@ def attach_shot_media(
     info = shot.get("_opsis") or {}
     persona_active = bool(info.get("persona"))
     if image is None and persona_active and info.get("face_sheet"):
-        face = Path(info["face_sheet"])
-        if face.is_file():
-            image = face.resolve()
-            notes["image_start_source"] = "persona face_sheet"
+        warnings.append(
+            "persona face_sheet is a multi-panel reference sheet; skipping as direct "
+            "video image_start (generate per-shot keyframe first)"
+        )
     if image is not None:
         notes["image_start"] = str(image)
 
@@ -726,7 +745,7 @@ class WanGPCliBackend(VideoBackend):
         fallback = (shot.get("_attachment_notes") or {}).get("model_fallback")
         if fallback:
             print(
-                f"[opsis] {shot.get('id', 'shot')}: no image_start found on disk; "
+                f"[opsis] {shot.get('id', 'shot')}: no scene keyframe on disk; "
                 f"falling back from {fallback['from']} -> {fallback['to']}",
                 file=sys.stderr,
                 flush=True,

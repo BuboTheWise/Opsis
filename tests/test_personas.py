@@ -292,15 +292,19 @@ def test_wangp_export_attaches_image_negative_and_audio(monkeypatch, tmp_path):
     q2 = tmp_path / "work" / "shots" / "shot-002-a1.wangp.json"
     backend.export_queue(prepared["shots"][1], prepared, q2)
     item = json.loads(q2.read_text())
-    assert Path(item["image_start"]) == (persona_dir / "face.png").resolve()
-    assert item["audio_guide"].endswith("shot-002.wav")
-    assert item["audio_prompt_type"] == "A"
+    # The persona face sheet is a multi-panel reference sheet, never a video start frame.
+    assert "image_start" not in item
+    assert "image_refs" not in item
+    assert item["model_type"] == "t2v_2_2"
+    assert "audio_guide" not in item
     assert "Acting:" in item["prompt"]
     notes = json.loads((q2.parent / "shot-002-a1.opsis-attachments.json").read_text())
-    assert notes["image_start_source"] == "persona face_sheet"
+    assert notes["image_start"] is None
+    assert notes["image_start_source"] is None
     assert notes["audio_guide_source"] == "storyboard vocal_stem"
+    assert notes["model_fallback"]["to"] == "t2v_2_2"
     probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", item["audio_guide"]],
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", notes["audio_guide"]],
         check=True, capture_output=True, text=True,
     )
     assert abs(float(probe.stdout) - 6.0) < 0.2
