@@ -2,8 +2,8 @@
   "schema_version": "opsis-persona/1",
   "id": "claudia",
   "name": "Claudia",
-  "identity_full": "a 28-year-old Caucasian American woman with a grown-up angular face, defined cheekbones and a strong jawline, pale skin and light freckles, a glossy black blunt jaw-length bob with heavy straight bangs and one clay-orange streak through the bangs, a small flat clay-orange eight-pointed star hair clip, a thin headset microphone at her cheek",
-  "identity_short": "a Caucasian American woman in her late twenties with pale skin and a glossy black blunt bob with heavy straight bangs and one clay-orange streak, a thin headset microphone",
+  "identity_full": "a 28-year-old Caucasian American woman with a grown-up angular face, defined cheekbones and a strong jawline, pale skin and light freckles, a glossy black blunt jaw-length bob with heavy straight bangs to the brows and one clay-orange streak through the bangs on her left side (viewer's right in a front view), beside a small flat clay-orange eight-pointed star hair clip on her left side above the ear, a thin headset microphone at her cheek",
+  "identity_short": "a Caucasian American woman in her late twenties with pale skin and a glossy black blunt jaw-length bob with heavy straight bangs and one clay-orange streak on her left side (viewer's right in a front view) beside a small flat clay-orange eight-pointed star hair clip above her left ear, a thin headset microphone",
   "never_list": [
     "a second streak, or orange anywhere else on her",
     "logos or text on her clothes (ESCAPE VELOCITY's garment tag is the one exception)",

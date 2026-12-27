@@ -68,6 +68,14 @@ This creates one scene still per shot in `keyframes/`, next to `shots.json`, plu
 opsis keyframes shots.json --shots 017,041 --overwrite
 ```
 
+Add `prop_images` to a shot to keep an object consistent across keyframes:
+
+```json
+{"id": "shot-002", "prop_images": ["props/tool.png"]}
+```
+
+Paths are relative to the directory containing `shots.json`, with the current working directory as a fallback. A single path string is also accepted. The persona's face sheet is the first reference image, followed by the prop images in order. Any shot with reference images uses the image-editing model. If a requested prop image is missing, that shot fails and the manifest records the missing filename.
+
 Use `opsis keyframes shots.json --test 3` to try the first three shots first.
 
 ### Step 4 — Surgical rerender or full production cut

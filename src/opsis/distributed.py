@@ -431,6 +431,8 @@ def init_queue(
         (root / folder).mkdir(parents=True, exist_ok=True)
 
     copied: dict[Path, str] = {}
+    copied_props: dict[Path, str] = {}
+    missing_prop_paths: list[str] = []
 
     def copy_asset(path: Path) -> str:
         key = Path(path).resolve()
@@ -541,6 +543,40 @@ def init_queue(
             # Keyframe generation does not use an existing scene keyframe.
             shot.pop("keyframe", None)
             shot.pop("keyframe_image", None)
+
+        if shot.get("prop_images") is not None:
+            from opsis.keyframes import resolve_prop_images
+
+            raw_props = shot["prop_images"]
+            items = [raw_props] if isinstance(raw_props, str) else raw_props
+            if isinstance(items, list):
+                snapshot_props: list[str] = []
+                for item in items:
+                    found_props, _ = resolve_prop_images({"prop_images": item}, base) if isinstance(item, str) else ([], [])
+                    if found_props:
+                        prop = found_props[0]
+                        if prop in copied_props:
+                            rel_prop = copied_props[prop]
+                        else:
+                            folder = f"inputs/props-{len(copied_props) + 1:03d}"
+                            (root / folder).mkdir(parents=True, exist_ok=True)
+                            rel_prop = f"{folder}/{prop.name}"
+                            shutil.copyfile(prop, root / rel_prop)
+                            copied_props[prop] = rel_prop
+                    else:
+                        # Keep a portable placeholder so a keyframe worker fails this shot
+                        # instead of silently rendering without the requested prop.
+                        name = Path(str(item).replace(chr(92), "/")).name if isinstance(item, str) else ""
+                        if name in {"", ".", ".."}:
+                            name = "invalid-prop-image"
+                        missing_count = len(missing_prop_paths) + 1
+                        rel_prop = f"inputs/missing-props-{missing_count:03d}/{name}"
+                        missing_prop_paths.append(rel_prop)
+                    if rel_prop not in snapshot_props:
+                        snapshot_props.append(rel_prop)
+                shot["prop_images"] = snapshot_props
+            else:
+                shot["prop_images"] = ["inputs/missing-props/invalid-prop-image"]
 
         audio_slice = shot.get("audio_slice")
         if isinstance(audio_slice, dict) and audio_slice.get("path"):

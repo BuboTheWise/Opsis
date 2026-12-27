@@ -55,12 +55,63 @@ def keyframe_resolution(board: dict[str, Any], profile: str | None = None) -> tu
     return align(width), align(height)
 
 
+def _basename(value: Any) -> str:
+    text = str(value).replace(chr(92), "/")
+    return Path(text).name or "unnamed"
+
+
+def resolve_prop_images(
+    shot: dict[str, Any], storyboard_dir: str | Path | None = None
+) -> tuple[list[Path], list[str]]:
+    """Resolve per-shot prop images, returning existing files and missing basenames."""
+    raw = shot.get("prop_images")
+    if raw is None:
+        return [], []
+    if isinstance(raw, (str, Path)):
+        items = [raw]
+    elif isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        return [], ["invalid prop_images value"]
+    if storyboard_dir is None:
+        storyboard_dir = (shot.get("_opsis") or {}).get("storyboard_dir")
+    base = Path(storyboard_dir) if storyboard_dir is not None else Path.cwd()
+    found: list[Path] = []
+    missing: list[str] = []
+    for item in items:
+        if not isinstance(item, (str, Path)) or not str(item).strip():
+            missing.append("invalid prop image")
+            continue
+        resolved = None
+        try:
+            path = Path(item).expanduser()
+            candidates = [path] if path.is_absolute() else [base / path, Path.cwd() / path]
+            for candidate in candidates:
+                if candidate.is_file():
+                    resolved = candidate.resolve()
+                    break
+        except (OSError, ValueError, RuntimeError):
+            resolved = None
+        if resolved is None:
+            name = _basename(item)
+            if name not in missing:
+                missing.append(name)
+        elif resolved not in found:
+            found.append(resolved)
+    return found, missing
+
+
+def _ordinal(n: int) -> str:
+    return {1: "first", 2: "second", 3: "third"}.get(n, f"{n}th")
+
+
 def keyframe_settings(
     shot: dict[str, Any],
     board: dict[str, Any],
     *,
     profile: str | None = None,
     seed: int | None = None,
+    storyboard_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     from opsis.storyboard import _join_unique, merge_negative
 
@@ -91,12 +142,55 @@ def keyframe_settings(
         parts.append(motion)
     parts.append("Photographic 35mm film still, one continuous full-frame scene with a detailed environment")
     parts.append(SINGLE_FRAME_PROMPT)
+    prop_paths, _ = resolve_prop_images(shot, storyboard_dir)
+    refs: list[str] = []
+    persona_refs: list[str] = []
+    if persona and reference:
+        refs.append(str(Path(reference).resolve()))
+        persona_refs.append(refs[0])
+    prop_positions: list[str] = []
+    for prop in prop_paths:
+        value = str(prop)
+        if value not in refs:
+            refs.append(value)
+        prop_positions.append(_ordinal(refs.index(value) + 1))
+    if (
+        persona
+        and reference
+        and full_length
+        and body_reference
+        and Path(body_reference).is_file()
+        and str(Path(body_reference).resolve()) not in refs
+    ):
+        # Full-length shots also get the face-and-body sheet so her figure stays consistent.
+        # Explicit props come first so the first prop is the second image after the face sheet.
+        body = str(Path(body_reference).resolve())
+        if not prop_paths or len(refs) < 3:
+            refs.append(body)
+            persona_refs.append(body)
     if persona:
+        if prop_paths and persona_refs:
+            parts.insert(
+                0,
+                "Create a new scene featuring the same person shown in the first reference image. "
+                "Use the first reference image only for the person's identity, face, and hair. "
+                "Show this person once, placed naturally inside the following scene",
+            )
+        else:
+            parts.insert(
+                0,
+                "Create a new scene featuring the same person shown in the reference image. "
+                "Use the reference only for the person's identity, face, and hair. "
+                "Show this person once, placed naturally inside the following scene",
+            )
+    if prop_paths:
+        labels = [f"the {position} reference image" for position in dict.fromkeys(prop_positions)]
+        joined = labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
+        noun = "prop" if len(labels) == 1 else "props"
         parts.insert(
-            0,
-            "Create a new scene featuring the same person shown in the reference image. "
-            "Use the reference only for the person's identity, face, and hair. "
-            "Show this person once, placed naturally inside the following scene",
+            1 if persona else 0,
+            f"Match the exact design of the {noun} shown in {joined}, "
+            "and place the prop naturally inside the new scene without copying the reference background",
         )
     prompt = _join_unique([" ".join(p.split()) for p in parts]) + "."
     negative = merge_negative(
@@ -108,7 +202,7 @@ def keyframe_settings(
     )
     width, height = keyframe_resolution(board, profile)
     settings: dict[str, Any] = {
-        "model_type": IMAGE_EDIT_MODEL if persona else TEXT_TO_IMAGE_MODEL,
+        "model_type": IMAGE_EDIT_MODEL if refs else TEXT_TO_IMAGE_MODEL,
         "prompt": prompt,
         "negative_prompt": negative,
         "resolution": f"{width}x{height}",
@@ -124,24 +218,14 @@ def keyframe_settings(
         "num_inference_steps": 30,
         "batch_size": 1,
     }
-    if persona:
-        if reference:
-            # "I" means the reference images are people/objects. Unlike "KI",
-            # it keeps the requested storyboard aspect ratio.
-            refs = [str(Path(reference).resolve())]
-            if (
-                full_length
-                and body_reference
-                and Path(body_reference).is_file()
-                and str(Path(body_reference).resolve()) not in refs
-            ):
-                # Full-length shots also get the face-and-body sheet so her figure stays consistent.
-                refs.append(str(Path(body_reference).resolve()))
-            settings.update({
-                "image_refs": refs,
-                "video_prompt_type": "I",
-                "remove_background_images_ref": 0,
-            })
+    if refs:
+        # "I" means the reference images are people/objects. Unlike "KI",
+        # it keeps the requested storyboard aspect ratio.
+        settings.update({
+            "image_refs": refs,
+            "video_prompt_type": "I",
+            "remove_background_images_ref": 0,
+        })
     return settings
 
 
@@ -390,8 +474,10 @@ def generate_keyframes(
         if not (engine.wangp_dir / "wgp.py").is_file():
             raise RuntimeError("WanGP not found; run ./bootstrap.sh")
         for shot in pending:
-            info = shot.get("_opsis") or {}
-            model = IMAGE_EDIT_MODEL if (info.get("persona") or info.get("persona_requested")) else TEXT_TO_IMAGE_MODEL
+            _, missing_props = resolve_prop_images(shot, storyboard_dir)
+            if missing_props:
+                continue
+            model = str(keyframe_settings(shot, board, storyboard_dir=storyboard_dir)["model_type"])
             verify_wangp_model(engine.wangp_dir, model)
 
     records: dict[str, Any] = {}
@@ -498,6 +584,7 @@ def generate_keyframes(
             error = ""
             success = False
             settings: dict[str, Any] = {}
+            prop_paths, missing_props = resolve_prop_images(shot, storyboard_dir)
             if stop_unknown:
                 error = "not rendered because WanGP reported an unknown model"
             elif name == "wangp-cli" and (info.get("persona") or info.get("persona_requested")) and not info.get("face_sheet"):
@@ -505,12 +592,20 @@ def generate_keyframes(
                     f"persona {info.get('persona_requested') or info.get('persona')} has no reference image; "
                     "run opsis persona pull <name> or import the persona with its face sheet"
                 )
+            elif missing_props:
+                error = (
+                    f"prop reference image not found: {', '.join(missing_props)}; "
+                    "check prop_images relative to the storyboard directory"
+                )
             else:
                 for attempt in range(1, max_attempts + 1):
                     if strict and handoff:
                         unload_ollama_models(base_url=ollama_url)
                     seed = int(shot.get("seed") or 0) + 9973 * (generation + attempt - 1)
-                    settings = keyframe_settings(shot, board, profile=str(active_profile) if active_profile else None, seed=seed)
+                    settings = keyframe_settings(
+                        shot, board, profile=str(active_profile) if active_profile else None, seed=seed,
+                        storyboard_dir=storyboard_dir,
+                    )
                     print(
                         f"[opsis] keyframe {sid} (attempt {attempt}, {name}"
                         + (f", model {settings['model_type']}" if name == "wangp-cli" else "")
@@ -548,10 +643,16 @@ def generate_keyframes(
                     "status": "passed",
                     "sha256": sha256_file(dest),
                     "model_type": settings.get("model_type") if name == "wangp-cli" else "mock",
-                    "reference": "face_sheet" if settings.get("image_refs") else None,
+                    "reference": "face_sheet" if (
+                        (info.get("persona") or info.get("persona_requested"))
+                        and (info.get("face_sheet") or info.get("reference_sheet"))
+                        and settings.get("image_refs")
+                    ) else None,
                     "seed": settings.get("seed"),
                     "generation": generation + 1,
                 }
+                if prop_paths:
+                    records[sid]["prop_refs"] = [Path(p).name for p in prop_paths]
                 _record_location(storyboard_dir, sid, dest)
             else:
                 run_failed.append(sid)
