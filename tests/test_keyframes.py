@@ -68,7 +68,7 @@ def _settings(board: Path, index: int = 0) -> dict:
 
 def _face() -> str:
     persona = personas.resolve_persona("claudia")
-    return str(personas.reference_image_path(persona, "face_sheet").resolve())
+    return str(personas.reference_image_path(persona, "portrait").resolve())
 
 
 def _assert_edit(settings: dict, expected: list[str]) -> None:
@@ -162,7 +162,7 @@ def test_manifest_records_only_prop_basenames(project: Path):
     saved = json.loads(text)
     records = saved["keyframes"]
     assert records["shot-001"]["prop_refs"] == ["tool.png", "lantern.png"]
-    assert records["shot-001"]["reference"] == "face_sheet"
+    assert records["shot-001"]["reference"] == "portrait"
     assert records["shot-002"]["prop_refs"] == ["lantern.png"]
     assert records["shot-002"]["reference"] is None
     assert "prop_refs" not in records["shot-003"]

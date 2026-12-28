@@ -114,12 +114,12 @@ def test_keyframes_use_bundled_sheets_offline(monkeypatch, tmp_path):
     assert report["personas"]["claudia"] == {"found": True, "location": "bundled"}
     settings = keyframes.keyframe_settings(close["shots"][0], close)
     refs = settings["image_refs"]
-    assert len(refs) == 1 and refs[0].endswith("claudia-face-sheet.png")
+    assert len(refs) == 1 and refs[0].endswith("claudia-portrait.png")
     assert Path(refs[0]).is_file()
 
     wide, _ = prepare_board(_board("full-length wide shot of her on a rooftop"), storyboard_dir=tmp_path)
     settings = keyframes.keyframe_settings(wide["shots"][0], wide)
     refs = settings["image_refs"]
     assert len(refs) == 2
-    assert refs[0].endswith("claudia-face-sheet.png")
+    assert refs[0].endswith("claudia-portrait.png")
     assert refs[1].endswith("claudia-reference-sheet.png")

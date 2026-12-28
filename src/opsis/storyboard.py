@@ -557,6 +557,7 @@ def prepare_board(
             shot["composed_negative_prompt"] = negative
         face = reference_image_path(pdoc, "face_sheet") if pdoc else None
         body = reference_image_path(pdoc, "reference_sheet") if pdoc else None
+        portrait = reference_image_path(pdoc, "portrait") if pdoc else None
         shot["_opsis"] = {
             "persona": (pdoc.get("id") if pdoc else None),
             "persona_requested": pname,
@@ -564,6 +565,7 @@ def prepare_board(
             "look": look_name,
             "wardrobe": wardrobe or None,
             "acting_beats": beats or None,
+            "portrait": str(portrait) if portrait else None,
             "face_sheet": str(face) if face else None,
             "reference_sheet": str(body) if body else None,
             "storyboard_dir": str(base.resolve()),

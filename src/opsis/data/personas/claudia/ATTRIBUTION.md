@@ -18,6 +18,7 @@ This folder is an offline copy of Claudia's canonical character bundle, so Opsis
 | --- | --- | --- |
 | `claudia-face-sheet.png` | https://claudia.gallery/kit/claudia-face-sheet.png (2880x1400, her face sheet: one large portrait, her head from every side, a row of expressions; no microphone) | `33a075860e4671ca5013e32ceee0ad4e8fb540568c5eb7a90b52ac621d685ea8` |
 | `claudia-reference-sheet.png` | https://claudia.gallery/kit/claudia-reference-sheet.png (2880x2360, her face and body sheet: the face sheet plus her full figure, for full-length shots) | `830431e0a9e85aa795dbdfbd067c213dc5290f4a389822421e891d42ea9ffaaf` |
+| `claudia-portrait.png` | Crop of the left hero portrait in `claudia-face-sheet.png` (900x1125, no borders) | `45ef19637172a0fd52f7e98df2f2cc5a5d86499494498500bea2bda0c0280e8c` |
 | `canon.json` | https://claudia.gallery/api/canon.json (verbatim snapshot) | `2495322660f4fa71754e439bacb78000d990f8cfef42af1e68957b28e5503590` |
 | `CANON.md` | https://claudia.gallery/claudia.md (text snapshot; film-still image embeds removed) | see the file |
 | `persona.json` | `canon.json` converted to the `opsis-persona/1` schema, with identity text, constants, never-list and the looks catalog kept verbatim | see the file |

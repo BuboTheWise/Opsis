@@ -117,10 +117,8 @@ def keyframe_settings(
 
     info = shot.get("_opsis") or {}
     persona = info.get("persona") or info.get("persona_requested")
-    reference = info.get("face_sheet")
     body_reference = info.get("reference_sheet")
-    if not reference and body_reference:
-        reference = body_reference
+    reference = info.get("portrait") or info.get("face_sheet") or body_reference
     scene_text = " ".join(
         str(shot.get(key) or "") for key in ("keyframe_prompt", "motion_prompt", "framing", "shot_type")
     ).lower()
@@ -587,7 +585,7 @@ def generate_keyframes(
             prop_paths, missing_props = resolve_prop_images(shot, storyboard_dir)
             if stop_unknown:
                 error = "not rendered because WanGP reported an unknown model"
-            elif name == "wangp-cli" and (info.get("persona") or info.get("persona_requested")) and not info.get("face_sheet"):
+            elif name == "wangp-cli" and (info.get("persona") or info.get("persona_requested")) and not (info.get("portrait") or info.get("face_sheet")):
                 error = (
                     f"persona {info.get('persona_requested') or info.get('persona')} has no reference image; "
                     "run opsis persona pull <name> or import the persona with its face sheet"
@@ -643,9 +641,9 @@ def generate_keyframes(
                     "status": "passed",
                     "sha256": sha256_file(dest),
                     "model_type": settings.get("model_type") if name == "wangp-cli" else "mock",
-                    "reference": "face_sheet" if (
+                    "reference": ("portrait" if info.get("portrait") else "face_sheet") if (
                         (info.get("persona") or info.get("persona_requested"))
-                        and (info.get("face_sheet") or info.get("reference_sheet"))
+                        and (info.get("portrait") or info.get("face_sheet") or info.get("reference_sheet"))
                         and settings.get("image_refs")
                     ) else None,
                     "seed": settings.get("seed"),

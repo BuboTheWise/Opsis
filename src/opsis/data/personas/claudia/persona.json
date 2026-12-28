@@ -2,7 +2,7 @@
   "schema_version": "opsis-persona/1",
   "id": "claudia",
   "name": "Claudia",
-  "identity_full": "a 28-year-old Caucasian American woman with a grown-up angular face, defined cheekbones and a strong jawline, pale skin with light natural freckles across her nose and cheeks, calm blue-grey eyes, a glossy black blunt jaw-length bob with heavy straight bangs to the brows and one clay-orange streak through the bangs on her left side (viewer's right in a front view), beside a small flat clay-orange eight-pointed star hair clip on her left side above the ear, a thin headset microphone at her cheek",
+  "identity_full": "a 28-year-old Caucasian American woman with smooth pale skin, clear natural freckles across her nose and cheeks, calm blue-grey eyes, a glossy black blunt jaw-length bob with heavy straight bangs to the brows and one clay-orange streak through the bangs on her left side (viewer's right in a front view), beside a small flat clay-orange eight-pointed star hair clip on her left side above the ear, a thin headset microphone at her cheek",
   "identity_short": "a Caucasian American woman in her late twenties with pale skin, light natural freckles across her nose and cheeks, calm blue-grey eyes, and a glossy black blunt jaw-length bob with heavy straight bangs and one clay-orange streak on her left side (viewer's right in a front view) beside a small flat clay-orange eight-pointed star hair clip above her left ear, a thin headset microphone",
   "never_list": [
     "a second streak, or orange anywhere else on her",
@@ -16,7 +16,8 @@
   ],
   "reference_images": {
     "face_sheet": "claudia-face-sheet.png",
-    "reference_sheet": "claudia-reference-sheet.png"
+    "reference_sheet": "claudia-reference-sheet.png",
+    "portrait": "claudia-portrait.png"
   },
   "looks": {
     "look-00": {
@@ -192,7 +193,7 @@
     },
     {
       "key": "Age",
-      "text": "A grown woman in her late twenties, with an angular adult face, defined cheekbones and a strong jaw. Midjourney drifts her toward a teenage face; prompt her age and never the word \"young\"."
+      "text": "A 28-year-old woman in her late twenties, with smooth pale skin, clear natural freckles across her nose and cheeks, and calm blue-grey eyes. Prompt her age and never the word \"young\"."
     },
     {
       "key": "Colour",
@@ -215,7 +216,8 @@
   ],
   "reference_sha256": {
     "claudia-face-sheet.png": "33a075860e4671ca5013e32ceee0ad4e8fb540568c5eb7a90b52ac621d685ea8",
-    "claudia-reference-sheet.png": "830431e0a9e85aa795dbdfbd067c213dc5290f4a389822421e891d42ea9ffaaf"
+    "claudia-reference-sheet.png": "830431e0a9e85aa795dbdfbd067c213dc5290f4a389822421e891d42ea9ffaaf",
+    "claudia-portrait.png": "45ef19637172a0fd52f7e98df2f2cc5a5d86499494498500bea2bda0c0280e8c"
   },
   "canon_sha256": "2495322660f4fa71754e439bacb78000d990f8cfef42af1e68957b28e5503590"
 }

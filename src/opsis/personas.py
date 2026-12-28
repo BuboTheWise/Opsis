@@ -8,10 +8,12 @@ registered in IMPORTERS.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import shutil
+import tempfile
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -152,6 +154,122 @@ def _reference_map(refs: Any) -> dict[str, str]:
     return out
 
 
+def _atomic_write(path: Path, content: bytes) -> None:
+    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+        os.chmod(name, 0o644)
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def _sync_cached_references(path: Path, doc: dict[str, Any], persona: dict[str, Any]) -> None:
+    """Add newly bundled reference images to an existing cached official persona.
+
+    Existing custom references are preserved. Project folders and distributed
+    snapshots are left unchanged.
+    """
+    pid = str(persona.get("id") or "")
+    if path.name != "persona.json" or not _SLUG_RE.fullmatch(pid):
+        return
+    directory = path.parent.resolve()
+    if directory.parent != personas_cache_dir().resolve():
+        return
+    bundled = bundled_personas_dir() / pid
+    bundled_json = bundled / "persona.json"
+    if directory == bundled.resolve() or not bundled_json.is_file():
+        return
+    try:
+        bundled_doc = json.loads(bundled_json.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(bundled_doc, dict):
+        return
+
+    refs = dict(persona.get("reference_images") or {})
+    bundled_refs = _reference_map(bundled_doc.get("reference_images"))
+    source = persona.get("source")
+    source = source if isinstance(source, dict) else {}
+    official_source = bool(source.get("bundled")) or (
+        pid == "claudia" and str(source.get("url") or "").startswith("https://claudia.gallery/")
+    )
+    face = refs.get("face_sheet")
+    # A custom face image takes priority over the bundled portrait.
+    if face and face != bundled_refs.get("face_sheet"):
+        return
+    if not face and not official_source:
+        body = refs.get("reference_sheet")
+        if not body or body != bundled_refs.get("reference_sheet"):
+            return
+
+    bundled_hashes = bundled_doc.get("reference_sha256")
+    bundled_hashes = bundled_hashes if isinstance(bundled_hashes, dict) else {}
+    hashes = persona.get("reference_sha256")
+    hashes = dict(hashes) if isinstance(hashes, dict) else {}
+    changed = False
+    for key, rel in bundled_refs.items():
+        rel_path = Path(rel)
+        if rel_path.is_absolute() or ".." in rel_path.parts:
+            continue
+        src = bundled / rel_path
+        if not src.is_file():
+            continue
+        existing = refs.get(key)
+        if existing:
+            existing_path = Path(existing)
+            if not existing_path.is_absolute():
+                existing_path = directory / existing_path
+            if existing_path.is_file() or existing != rel:
+                continue
+        try:
+            content = src.read_bytes()
+            digest = hashlib.sha256(content).hexdigest()
+            expected = bundled_hashes.get(rel)
+            if expected and digest != expected:
+                continue
+            target_rel = rel
+            target = directory / target_rel
+            if target.exists() or target.is_symlink():
+                if not (target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest):
+                    # Never overwrite a different file already in the cache.
+                    target_rel = str(rel_path.with_name(f"{rel_path.stem}-{digest[:12]}{rel_path.suffix}"))
+                    target = directory / target_rel
+                    if target.exists() or target.is_symlink():
+                        if not (target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest):
+                            refs[key] = str(src.resolve())
+                            continue
+            if not target.is_file():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write(target, content)
+            refs[key] = target_rel
+            if expected:
+                hashes.setdefault(target_rel, expected)
+            changed = True
+        except OSError:
+            # A read-only cache can still render with the bundled image.
+            refs[key] = str(src.resolve())
+
+    persona["reference_images"] = refs
+    if changed:
+        if hashes:
+            persona["reference_sha256"] = hashes
+        saved = dict(doc)
+        original = _reference_map(doc.get("reference_images"))
+        saved["reference_images"] = {
+            k: v for k, v in refs.items()
+            if not Path(v).is_absolute() or original.get(k) == v
+        }
+        if hashes:
+            saved["reference_sha256"] = hashes
+        try:
+            _atomic_write(path, (json.dumps(saved, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        except OSError:
+            pass
+
+
 def _load_persona_file(path: Path) -> dict[str, Any]:
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -168,8 +286,9 @@ def _load_persona_file(path: Path) -> dict[str, Any]:
                 (
                     "a 28-year-old Caucasian American woman with a grown-up angular face, defined cheekbones and a strong jawline, pale skin and light freckles, a glossy black blunt jaw-length bob with heavy straight bangs and one clay-orange streak through the bangs, a small flat clay-orange eight-pointed star hair clip, a thin headset microphone at her cheek",
                     "a 28-year-old Caucasian American woman with a grown-up angular face, defined cheekbones and a strong jawline, pale skin and light freckles, a glossy black blunt jaw-length bob with heavy straight bangs to the brows and one clay-orange streak through the bangs on her left side (viewer's right in a front view), beside a small flat clay-orange eight-pointed star hair clip on her left side above the ear, a thin headset microphone at her cheek",
+                    "a 28-year-old Caucasian American woman with a grown-up angular face, defined cheekbones and a strong jawline, pale skin with light natural freckles across her nose and cheeks, calm blue-grey eyes, a glossy black blunt jaw-length bob with heavy straight bangs to the brows and one clay-orange streak through the bangs on her left side (viewer's right in a front view), beside a small flat clay-orange eight-pointed star hair clip on her left side above the ear, a thin headset microphone at her cheek",
                 ),
-                "a 28-year-old Caucasian American woman with a grown-up angular face, defined cheekbones and a strong jawline, pale skin with light natural freckles across her nose and cheeks, calm blue-grey eyes, a glossy black blunt jaw-length bob with heavy straight bangs to the brows and one clay-orange streak through the bangs on her left side (viewer's right in a front view), beside a small flat clay-orange eight-pointed star hair clip on her left side above the ear, a thin headset microphone at her cheek",
+                "a 28-year-old Caucasian American woman with smooth pale skin, clear natural freckles across her nose and cheeks, calm blue-grey eyes, a glossy black blunt jaw-length bob with heavy straight bangs to the brows and one clay-orange streak through the bangs on her left side (viewer's right in a front view), beside a small flat clay-orange eight-pointed star hair clip on her left side above the ear, a thin headset microphone at her cheek",
             ),
             "identity_short": (
                 (
@@ -182,9 +301,18 @@ def _load_persona_file(path: Path) -> dict[str, Any]:
         for key, (befores, after) in legacy.items():
             if persona.get(key) in befores:
                 persona[key] = after
+        constants = persona.get("constants")
+        if isinstance(constants, list):
+            persona["constants"] = [
+                dict(item, text="A 28-year-old woman in her late twenties, with smooth pale skin, clear natural freckles across her nose and cheeks, and calm blue-grey eyes. Prompt her age and never the word \"young\".")
+                if isinstance(item, dict) and item.get("key") == "Age" and item.get("text") == "A grown woman in her late twenties, with an angular adult face, defined cheekbones and a strong jaw. Midjourney drifts her toward a teenage face; prompt her age and never the word \"young\"."
+                else item
+                for item in constants
+            ]
     persona["looks"] = normalize_looks(doc.get("looks"))
     persona["never_list"] = _string_list(doc.get("never_list"))
     persona["reference_images"] = _reference_map(doc.get("reference_images"))
+    _sync_cached_references(path, doc, persona)
     persona["_dir"] = str(path.parent.resolve())
     return persona
 
