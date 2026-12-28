@@ -7,6 +7,8 @@ description: Drive the Opsis local video CLI (doctor, profiles, storyboard, keyf
 
 Use the high-level `opsis` verbs with `--json`. Do not invent ffmpeg filter graphs when a verb exists. Opsis does not replace WanGP; WanGP renders, Opsis plans, checks, retries, and assembles.
 
+For the keyframe-first production workflow, measured render times, prompting lessons, and cancellation recovery, see the repository's `docs/RUNBOOK.md`. Always pass `--quality`; the default is the much slower `final` preset.
+
 ## Default workflow
 
 Run `opsis doctor --json` first if setup needs checking. Then follow four steps. Show the user the `contact-sheet.jpg` after steps 2, 3, and 4.

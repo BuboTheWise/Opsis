@@ -12,6 +12,8 @@ Opsis is a thin, local-first orchestrator. It does **not** reimplement a video e
 
 It is meant to sit beside [Pithos](https://github.com/BuboTheWise/Pithos), [Kryptos](https://github.com/BuboTheWise/Kryptos), [Pinax](https://github.com/BuboTheWise/Pinax), [Polygraph](https://github.com/BuboTheWise/Polygraph), and [Aedifico](https://github.com/BuboTheWise/Aedifico). A small orchestrator can plan the shots; a 24 GB GPU host renders them.
 
+**Running a production?** Follow the [operator runbook](docs/RUNBOOK.md): keyframes, video production, review, and recovery.
+
 **New here? Start with [How Opsis Works](docs/HOW-IT-WORKS.md)**, a plain-English tour of the seven pipeline stages, with a diagram.
 
 ## Quickstart
@@ -37,7 +39,7 @@ opsis produce shots.json --out-dir runs/demo --backend mock --json
 
 ## Four-step workflow
 
-Run these steps in order. Every render, assembly, and keyframe run automatically writes a labeled `contact-sheet.jpg`, so you can review all shots in one image.
+For production, generate and review keyframes before the first video render, as described in the [operator runbook](docs/RUNBOOK.md). Every render, assembly, and keyframe run automatically writes a labeled `contact-sheet.jpg`, so you can review all shots in one image.
 
 ### Step 1 — Plan
 
@@ -74,7 +76,7 @@ Add `prop_images` to a shot to keep an object consistent across keyframes:
 {"id": "shot-002", "prop_images": ["props/tool.png"]}
 ```
 
-Paths are relative to the directory containing `shots.json`, with the current working directory as a fallback. A single path string is also accepted. The persona's face sheet is the first reference image, followed by the prop images in order. Any shot with reference images uses the image-editing model. If a requested prop image is missing, that shot fails and the manifest records the missing filename.
+Paths are relative to the directory containing `shots.json`, with the current working directory as a fallback. A single path string is also accepted. The persona's single portrait (or its face sheet as a fallback) is the first reference image, followed by the prop images in order. Any shot with reference images uses the image-editing model. If a requested prop image is missing, that shot fails and the manifest records the missing filename.
 
 Use `opsis keyframes shots.json --test 3` to try the first three shots first.
 
@@ -187,11 +189,13 @@ opsis produce shots.json --out-dir runs/preview --backend wangp-cli --shots 001,
 
 Wan 2.2 is trained at 16 fps with a 129-frame window. Opsis counts Wan 2.2 frames at 16 fps (aligned to `4n+1`, clamped to 17–129), so a 5–8 s shot renders in one window instead of two sliding windows. `opsis assemble` then scales and converts the clips to the storyboard resolution and fps (for example 24 fps).
 
-| `--quality` | Resolution | Steps | fps | Max length | Rough time per shot on an RTX 3090 |
+| `--quality` | Resolution | Steps | fps | Max length | Observed time per shot on an RTX 3090 |
 | --- | --- | --- | --- | --- | --- |
-| `draft` | 832x480 | 12 | 16 | 81 frames (~5 s) | ~45–90 s |
-| `fast` | 832x480 | 20 | 16 | 129 frames (~8 s) | ~2–3 min |
-| `final` (default) | storyboard size, e.g. 1280x704 | 25 | 16 | 129 frames (~8 s) | ~6–10 min |
+| `draft` | 832x480 | 12 | 16 | 81 frames (~5 s) | ~8m 15s |
+| `fast` | 832x480 | 20 | 16 | 129 frames (~8 s) | ~23m 35s |
+| `final` (default) | storyboard size, e.g. 1280x704 | 25 | 16 | 129 frames (~8 s) | ~2h 38m |
+
+These are Wan 2.2 14B image-to-video observations. Always pass `--quality`; see the [operator runbook](docs/RUNBOOK.md#step-2--choose-quality-and-produce-video) for batch estimates and the timeout needed for `final`.
 
 For a quick one-shot smoke test:
 
