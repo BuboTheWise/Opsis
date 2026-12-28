@@ -165,16 +165,22 @@ def _load_persona_file(path: Path) -> dict[str, Any]:
     if persona.get("id") == "claudia":
         legacy = {
             "identity_full": (
-                "a 28-year-old Caucasian American woman with a grown-up angular face, defined cheekbones and a strong jawline, pale skin and light freckles, a glossy black blunt jaw-length bob with heavy straight bangs and one clay-orange streak through the bangs, a small flat clay-orange eight-pointed star hair clip, a thin headset microphone at her cheek",
-                "a 28-year-old Caucasian American woman with a grown-up angular face, defined cheekbones and a strong jawline, pale skin and light freckles, a glossy black blunt jaw-length bob with heavy straight bangs to the brows and one clay-orange streak through the bangs on her left side (viewer's right in a front view), beside a small flat clay-orange eight-pointed star hair clip on her left side above the ear, a thin headset microphone at her cheek",
+                (
+                    "a 28-year-old Caucasian American woman with a grown-up angular face, defined cheekbones and a strong jawline, pale skin and light freckles, a glossy black blunt jaw-length bob with heavy straight bangs and one clay-orange streak through the bangs, a small flat clay-orange eight-pointed star hair clip, a thin headset microphone at her cheek",
+                    "a 28-year-old Caucasian American woman with a grown-up angular face, defined cheekbones and a strong jawline, pale skin and light freckles, a glossy black blunt jaw-length bob with heavy straight bangs to the brows and one clay-orange streak through the bangs on her left side (viewer's right in a front view), beside a small flat clay-orange eight-pointed star hair clip on her left side above the ear, a thin headset microphone at her cheek",
+                ),
+                "a 28-year-old Caucasian American woman with a grown-up angular face, defined cheekbones and a strong jawline, pale skin with light natural freckles across her nose and cheeks, calm blue-grey eyes, a glossy black blunt jaw-length bob with heavy straight bangs to the brows and one clay-orange streak through the bangs on her left side (viewer's right in a front view), beside a small flat clay-orange eight-pointed star hair clip on her left side above the ear, a thin headset microphone at her cheek",
             ),
             "identity_short": (
-                "a Caucasian American woman in her late twenties with pale skin and a glossy black blunt bob with heavy straight bangs and one clay-orange streak, a thin headset microphone",
-                "a Caucasian American woman in her late twenties with pale skin and a glossy black blunt jaw-length bob with heavy straight bangs and one clay-orange streak on her left side (viewer's right in a front view) beside a small flat clay-orange eight-pointed star hair clip above her left ear, a thin headset microphone",
+                (
+                    "a Caucasian American woman in her late twenties with pale skin and a glossy black blunt bob with heavy straight bangs and one clay-orange streak, a thin headset microphone",
+                    "a Caucasian American woman in her late twenties with pale skin and a glossy black blunt jaw-length bob with heavy straight bangs and one clay-orange streak on her left side (viewer's right in a front view) beside a small flat clay-orange eight-pointed star hair clip above her left ear, a thin headset microphone",
+                ),
+                "a Caucasian American woman in her late twenties with pale skin, light natural freckles across her nose and cheeks, calm blue-grey eyes, and a glossy black blunt jaw-length bob with heavy straight bangs and one clay-orange streak on her left side (viewer's right in a front view) beside a small flat clay-orange eight-pointed star hair clip above her left ear, a thin headset microphone",
             ),
         }
-        for key, (before, after) in legacy.items():
-            if persona.get(key) == before:
+        for key, (befores, after) in legacy.items():
+            if persona.get(key) in befores:
                 persona[key] = after
     persona["looks"] = normalize_looks(doc.get("looks"))
     persona["never_list"] = _string_list(doc.get("never_list"))
