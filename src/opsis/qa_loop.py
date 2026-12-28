@@ -16,6 +16,7 @@ from opsis.backends import VideoBackend, WanGPCliBackend, get_backend, normalize
 from opsis.hardware import HardwareError, apply_device_env, resolve_selection
 from opsis.vram import unload_ollama_models
 from opsis.provenance import build_manifest, redact_text, safe_relpath, sha256_file, write_manifest
+from opsis.progress import batch_progress
 from opsis.qa import evaluate_shot
 from opsis.provenance import utc_now
 from opsis.schema import load_json, validate_storyboard
@@ -177,7 +178,7 @@ def produce(
     board_path = Path(storyboard_path)
     incremental = bool(resume or rerender is not None)
     from opsis.distributed import (
-        apply_capability_filter, node_capabilities, parse_shard, scrub_data, shard_shots, write_json,
+        apply_capability_filter, node_capabilities, parse_shard, required_model, scrub_data, shard_shots, write_json,
     )
 
     shard_pair = parse_shard(shard) if shard is not None else None
@@ -456,11 +457,18 @@ def produce(
     if incremental:
         checkpoint()
 
+    progress = batch_progress(
+        "render", [str(s["id"]) for s in render_board["shots"]], render_ids
+    )
     handoff_enabled = unload_ollama and (bool(render_ids) or not incremental)
     with vram_handoff(enabled=handoff_enabled, base_url=ollama_url, restore=restore_ollama) as vram_report:
         for original in render_board["shots"]:
             if str(original["id"]) not in set(render_ids):
                 continue
+            progress_id = str(original["id"])
+            progress.begin(progress_id)
+            progress_attempted = False
+            last_error = "no render attempts were made"
             shot = copy.deepcopy(original)
             passed_path: Path | None = None
             best_path: Path | None = None
@@ -488,7 +496,17 @@ def produce(
                     from opsis.backends import attach_shot_media
 
                     attach_shot_media(shot, board, out, audio_fallback=audio)
-                rendered = engine.render_shot(shot, clip, attempt, board)
+                progress_attempted = True
+                progress.start(
+                    progress_id, attempt,
+                    str(getattr(engine, "name", None) or backend_name),
+                    required_model(shot),
+                )
+                try:
+                    rendered = engine.render_shot(shot, clip, attempt, board)
+                except Exception as exc:
+                    progress.finish(progress_id, "failed", redact_text(f"{exc.__class__.__name__}: {exc}"))
+                    raise
                 if shot.get("_attachment_notes"):
                     attachment_log[shot["id"]] = dict(shot["_attachment_notes"])
                 if not rendered.ok:
@@ -534,6 +552,11 @@ def produce(
                     "backend_detail": rendered.detail,
                 }
                 attempts.append(record)
+                if not qa.get("ok"):
+                    codes = ", ".join(str(c) for c in qa.get("failure_codes") or []) or "render failed"
+                    last_error = codes
+                    if not rendered.ok and rendered.detail:
+                        last_error += f" ({redact_text(str(rendered.detail)).strip()[-300:]})"
                 if metrics_enabled:
                     peak = None
                     if sampler is not None:
@@ -587,6 +610,12 @@ def produce(
                     )
             checkpoint_done.add(str(original["id"]))
             checkpoint()
+            progress.finish(
+                progress_id,
+                "passed" if passed_path is not None else "failed",
+                None if passed_path is not None else last_error,
+                rendered=progress_attempted,
+            )
 
     order = {str(shot["id"]): i for i, shot in enumerate(board["shots"])}
     attempts.sort(key=lambda a: order.get(str(a.get("shot_id")), len(order)))

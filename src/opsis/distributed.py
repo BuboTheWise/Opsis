@@ -21,7 +21,8 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from opsis.hardware import HardwareError, canonical_profile, detect_gpus, resolve_selection
-from opsis.provenance import build_manifest, sha256_file, utc_now
+from opsis.progress import BatchProgress, progress_tag, set_worker_progress, reset_worker_progress
+from opsis.provenance import build_manifest, redact_text, sha256_file, utc_now
 from opsis.schema import load_json, validate_job, validate_storyboard
 
 QUEUE_SCHEMA = "opsis-queue/1"
@@ -829,6 +830,31 @@ def _attempt_records(manifest: dict[str, Any], sid: str) -> list[dict[str, Any]]
     return records
 
 
+class _QueueProgress(BatchProgress):
+    """Queue-wide progress for workers that render one claimed shot at a time."""
+
+    def __init__(self, kind: str, shot_ids: list[str], label: str) -> None:
+        super().__init__(kind, shot_ids, label=label)
+        self.current_index = 1
+
+    def tag(self, sid: object) -> str:
+        return progress_tag(self.current_index, len(self.ids))
+
+    # The worker owns timing and completion; nested single-shot renders only
+    # report their attempts through this tracker.
+    def begin(self, sid: object) -> None:
+        pass
+
+    def finish(self, sid: object, status: str, error: str | None = None, *, rendered: bool = True) -> None:
+        pass
+
+    def start_shot(self, sid: str) -> None:
+        super().begin(sid)
+
+    def finish_shot(self, sid: str, status: str, error: str | None = None) -> None:
+        super().finish(sid, status, error)
+
+
 def run_worker(
     queue_dir: str | Path,
     *,
@@ -901,6 +927,20 @@ def run_worker(
             return False
         return True
 
+    queue_ids = [str(s["id"]) for s in shots]
+    progress = _QueueProgress("keyframe" if stage == "keyframes" else "render", queue_ids, worker_id)
+
+    def refresh_progress(sid: str, finishing: bool = False) -> None:
+        processed = {q for q in queue_ids if q != sid and (q in attempted or _is_done(root, q))}
+        if not finishing:
+            progress.current_index = min(len(queue_ids), len(processed) + 1)
+        remaining = [q for q in queue_ids if q != sid and q not in processed]
+        if max_shots is not None:
+            remaining = remaining[: max(0, max_shots - len(attempted))]
+        progress.pending = set(remaining)
+        if not finishing:
+            progress.pending.add(sid)
+
     _log(f"{worker_id}: starting {stage} worker ({node_profile}, {name})")
     has_work = any(eligible(s) for s in ordered)
     handoff = bool(unload_ollama and has_work and (name != "mock" or stage == "video"))
@@ -923,7 +963,10 @@ def run_worker(
                 original_model = required_model(shot) if stage == "video" else "keyframe"
                 model = plan_shot(shot, caps, allow_5b_fallback=allow_5b_fallback, stage=stage)
                 fallback = stage == "video" and model != original_model
+                refresh_progress(sid)
+                progress.start_shot(sid)
                 _log(f"{worker_id}: claimed {sid} ({model}{', 5B fallback' if fallback else ''})")
+                progress_token = set_worker_progress(progress)
                 try:
                     with _heartbeat(root, sid, claim, stale_minutes):
                         with tempfile.TemporaryDirectory(prefix="opsis-worker-") as tmp:
@@ -1007,6 +1050,7 @@ def run_worker(
                             with _guard(root, sid):
                                 if not _owns(root, sid, claim):
                                     lost.append(sid)
+                                    progress.shot_starts.pop(sid, None)
                                     _log(f"{worker_id}: lost claim for {sid}; discarding this result")
                                 else:
                                     output = None
@@ -1052,14 +1096,17 @@ def run_worker(
                                         write_json(root / "done" / f"{sid}.json", receipt)
                                         _unlink(root / "failed" / f"{sid}.json")
                                         completed.append(sid)
-                                        _log(f"{worker_id}: done {sid}")
+                                        refresh_progress(sid, finishing=True)
+                                        progress.finish_shot(sid, "done" if stage == "keyframes" else "passed")
                                     else:
                                         receipt["error"] = error or "render failed"
                                         write_json(root / "failed" / f"{sid}.json", receipt)
                                         failed.append(sid)
-                                        _log(f"{worker_id}: failed {sid}")
+                                        refresh_progress(sid, finishing=True)
+                                        progress.finish_shot(sid, "failed", redact_text(error or "render failed"))
                                     _unlink(_claim_path(root, sid))
                 finally:
+                    reset_worker_progress(progress_token)
                     # On interruption, release only our own claim.
                     try:
                         release_claim(root, sid, claim)

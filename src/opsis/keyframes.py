@@ -14,6 +14,7 @@ from typing import Any
 from opsis import backends
 from opsis.contact_sheet import auto_contact_sheet, read_manifest, relative_location
 from opsis.hardware import apply_device_env, resolve_selection
+from opsis.progress import batch_progress
 from opsis.provenance import build_manifest, redact_text, sha256_file, write_manifest
 from opsis.schema import load_json, validate_storyboard
 from opsis.vram import unload_ollama_models, vram_handoff
@@ -567,6 +568,9 @@ def generate_keyframes(
 
     generated_ids: list[str] = []
     run_failed: list[str] = []
+    progress = batch_progress(
+        "keyframe", [str(s["id"]) for s in selected], [str(s["id"]) for s in pending]
+    )
     strict = bool(selection.get("strict_ollama_handoff"))
     handoff = bool(pending) and unload_ollama and name == "wangp-cli"
     active_profile = profile or selection.get("profile") or board.get("profile")
@@ -575,6 +579,8 @@ def generate_keyframes(
         stop_unknown = False
         for shot in pending:
             sid = str(shot["id"])
+            progress.begin(sid)
+            attempted = False
             dest = out / f"{sid}.png"
             info = shot.get("_opsis") or {}
             old = records.get(sid) or {}
@@ -604,11 +610,10 @@ def generate_keyframes(
                         shot, board, profile=str(active_profile) if active_profile else None, seed=seed,
                         storyboard_dir=storyboard_dir,
                     )
-                    print(
-                        f"[opsis] keyframe {sid} (attempt {attempt}, {name}"
-                        + (f", model {settings['model_type']}" if name == "wangp-cli" else "")
-                        + ") ...",
-                        file=sys.stderr, flush=True,
+                    attempted = True
+                    progress.start(
+                        sid, attempt, name,
+                        settings["model_type"] if name == "wangp-cli" else None,
                     )
                     try:
                         with tempfile.TemporaryDirectory(prefix=".keyframe-", dir=str(out)) as tmp:
@@ -654,7 +659,6 @@ def generate_keyframes(
                 _record_location(storyboard_dir, sid, dest)
             else:
                 run_failed.append(sid)
-                print(f"[opsis] {sid}: keyframe failed: {error}", file=sys.stderr, flush=True)
                 records[sid] = {
                     "output": dest.name if dest.is_file() else None,
                     "status": "failed",
@@ -662,6 +666,12 @@ def generate_keyframes(
                     "generation": generation + 1,
                 }
             save("running")
+            progress.finish(
+                sid,
+                "done" if success else "failed",
+                None if success else redact_text(error),
+                rendered=attempted,
+            )
 
     vram = {
         "unloaded": list(vram_report.get("unloaded") or []),
