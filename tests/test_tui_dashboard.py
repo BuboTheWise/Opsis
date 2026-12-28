@@ -63,6 +63,13 @@ def test_dashboard_widgets_and_health(tmp_path: Path) -> None:
             assert "Passed" in health
             assert "Failed" in health
             assert "Pending" in health
+            table = app.query_one("#ui-items")
+            labels = [str(col.label) for col in table.columns.values()]
+            assert "Clip E/M" in labels
+            assert "Render" in labels
+            row = table.get_row_at(0)
+            assert "2.00s / --" in str(row[3])
+            assert str(row[4]) == "--"
             await pilot.press("2")
             await pilot.pause()
             assert app.controller.state["active_step"] == "keyframes"
@@ -94,6 +101,16 @@ def test_anomaly_banner_and_failure_detail(tmp_path: Path) -> None:
             assert "consecutive" in alert
             inspector = str(app.query_one("#ui-inspect-pane").render())
             assert "832x464" in inspector
+            items[0]["status"] = "running"
+            items[0]["attempt"] = 2
+            items[1]["status"] = "passed"
+            items[1]["error"] = None
+            app.refresh_view()
+            retry_alert = str(app.query_one("#ui-alert").render())
+            assert "Retrying shot-001 (attempt 2/3)" in retry_alert
+            assert "RESOLUTION_MISMATCH" in retry_alert
+            retry_inspector = str(app.query_one("#ui-inspect-pane").render())
+            assert "RESOLUTION_MISMATCH" in retry_inspector
             await pilot.press("q")
 
     asyncio.run(run())

@@ -52,8 +52,9 @@ def test_passed_failed_reused_missing_clips(tmp_path: Path) -> None:
         "backend": "mock",
         "quality": "draft",
         "attempts": [
-            {"shot_id": "shot-001", "attempt": 1, "seed": 1, "status": "passed", "output": "shots/shot-001-a1.mp4", "backend_detail": "reused existing clip", "failure_codes": []},
-            {"shot_id": "shot-002", "attempt": 2, "seed": 9, "status": "failed", "output": "shots/shot-002-a1.mp4", "failure_codes": ["RESOLUTION_MISMATCH"], "failure_details": ["RESOLUTION_MISMATCH (got 832x464, expected 832x480)"]},
+            {"shot_id": "shot-001", "attempt": 1, "seed": 1, "status": "passed", "output": "shots/shot-001-a1.mp4", "backend_detail": "reused existing clip", "failure_codes": [], "qa_probe": {"duration_s": 2.01}, "wall_s": 12.0},
+            {"shot_id": "shot-002", "attempt": 1, "seed": 2, "status": "failed", "output": "shots/shot-002-a1.mp4", "failure_codes": ["FROZEN_CLIP"], "failure_details": ["FROZEN_CLIP"], "qa_probe": {"duration_s": 1.5}, "wall_s": 40.0},
+            {"shot_id": "shot-002", "attempt": 2, "seed": 9, "status": "failed", "output": "shots/shot-002-a1.mp4", "failure_codes": ["RESOLUTION_MISMATCH"], "failure_details": ["RESOLUTION_MISMATCH (got 832x464, expected 832x480)"], "qa_probe": {"duration_s": 1.98}, "wall_s": 41.5},
         ],
         "selected_clips": {
             "shot-001": {"status": "passed", "output": "shots/shot-001-a1.mp4"},
@@ -67,6 +68,10 @@ def test_passed_failed_reused_missing_clips(tmp_path: Path) -> None:
     assert by_id["shot-001"]["status"] == "reused"
     assert by_id["shot-002"]["status"] == "failed"
     assert "RESOLUTION_MISMATCH" in (by_id["shot-002"]["error"] or "")
+    assert by_id["shot-001"]["measured_duration_s"] == 2.01
+    assert by_id["shot-002"]["measured_duration_s"] == 1.98
+    assert by_id["shot-001"]["render_s"] is None
+    assert by_id["shot-002"]["render_s"] == 81.5
     assert state["steps"][2]["status"] == "failed"
 
 

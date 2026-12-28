@@ -108,6 +108,50 @@ def health_counts(state: dict[str, Any], *, max_attempts: int = 3) -> dict[str, 
     return counts
 
 
+CLIP_DURATION_TOLERANCE_S = 0.45
+
+
+def format_clip_seconds(value: float | None) -> str:
+    if value is None:
+        return "--"
+    return f"{float(value):.2f}s"
+
+
+def format_clip_cell(
+    expected_s: float | None,
+    measured_s: float | None,
+    *,
+    tolerance_s: float = CLIP_DURATION_TOLERANCE_S,
+) -> str:
+    """Expected storyboard clip length vs measured rendered clip length."""
+    text = f"{format_clip_seconds(expected_s)} / {format_clip_seconds(measured_s)}"
+    if expected_s is not None and measured_s is not None:
+        if abs(float(measured_s) - float(expected_s)) > float(tolerance_s):
+            return f"{text} !"
+    return text
+
+
+def format_render_cell(item: dict[str, Any], run: dict[str, Any] | None = None) -> str:
+    """Wall-clock render time for one shot, including retries."""
+    from opsis.progress import format_duration
+
+    status = item.get("status")
+    if status == "reused":
+        return "reused"
+    if status == "queued":
+        return "--"
+    if status == "running":
+        started = item.get("render_started_elapsed_s")
+        elapsed = float((run or {}).get("elapsed_s") or 0)
+        if started is None:
+            return format_duration(0)
+        return format_duration(max(0.0, elapsed - float(started)))
+    render_s = item.get("render_s")
+    if render_s is None:
+        return "--"
+    return format_duration(float(render_s))
+
+
 def anomaly_alerts(state: dict[str, Any], *, max_attempts: int = 3) -> list[str]:
     alerts: list[str] = []
     items = list(state.get("items") or [])
@@ -127,10 +171,18 @@ def anomaly_alerts(state: dict[str, Any], *, max_attempts: int = 3) -> list[str]
         if item.get("status") == "running" and isinstance(item.get("attempt"), int) and int(item["attempt"]) > 1
     ]
     if retrying:
-        labels = ", ".join(
-            f"{item['id']} attempt {item['attempt']}/{max_attempts}" for item in retrying
-        )
-        alerts.append(f"Retrying {labels}. Repeated QA failures usually mean a systemic problem.")
+        repeated = any(int(item["attempt"]) >= 3 for item in retrying)
+        systemic = len(retrying) >= 2 or repeated or len(failed) >= 2
+        if systemic:
+            labels = ", ".join(
+                f"{item['id']} attempt {item['attempt']}/{max_attempts}" for item in retrying
+            )
+            alerts.append(f"Retrying {labels}. Repeated QA failures usually mean a systemic problem.")
+        else:
+            item = retrying[0]
+            reason = str(item.get("error") or "").strip()
+            label = f"Retrying {item['id']} (attempt {item['attempt']}/{max_attempts})"
+            alerts.append(f"{label} — {reason}" if reason else label)
     consecutive = 1
     last_code = None
     worst = 1

@@ -158,6 +158,57 @@ def _latest_attempt(attempts: list[Any], shot_id: str) -> dict[str, Any] | None:
     return max(matched, key=lambda a: int(a.get("attempt") or 0))
 
 
+def _shot_attempts(attempts: list[Any], shot_id: str) -> list[dict[str, Any]]:
+    return [
+        a for a in attempts
+        if isinstance(a, dict) and str(a.get("shot_id")) == shot_id
+    ]
+
+
+def _measured_duration_s(attempt: dict[str, Any] | None) -> float | None:
+    if not isinstance(attempt, dict):
+        return None
+    probe = attempt.get("qa_probe")
+    if isinstance(probe, dict) and probe.get("duration_s") is not None:
+        try:
+            return float(probe["duration_s"])
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _render_seconds(
+    shot_attempts: list[dict[str, Any]],
+    metrics_shots: list[Any] | None = None,
+    shot_id: str | None = None,
+) -> float | None:
+    walls: list[float] = []
+    for attempt in shot_attempts:
+        if attempt.get("wall_s") is None:
+            continue
+        try:
+            walls.append(float(attempt["wall_s"]))
+        except (TypeError, ValueError):
+            continue
+    if walls:
+        return round(sum(walls), 3)
+    if not metrics_shots or not shot_id:
+        return None
+    metric_walls: list[float] = []
+    for entry in metrics_shots:
+        if not isinstance(entry, dict) or str(entry.get("shot_id")) != shot_id:
+            continue
+        if entry.get("wall_s") is None:
+            continue
+        try:
+            metric_walls.append(float(entry["wall_s"]))
+        except (TypeError, ValueError):
+            continue
+    if not metric_walls:
+        return None
+    return round(sum(metric_walls), 3)
+
+
 def load_state(
     input_path: str | Path,
     out_dir: str | Path | None = None,
@@ -208,6 +259,8 @@ def load_state(
         else:
             attempts = list((render_manifest or {}).get("attempts") or [])
             latest = _latest_attempt(attempts, sid)
+            shot_attempts = _shot_attempts(attempts, sid)
+            metrics_shots = ((render_manifest or {}).get("metrics") or {}).get("shots")
             if latest:
                 if latest.get("attempt") is not None:
                     item["attempt"] = latest.get("attempt")
@@ -243,6 +296,19 @@ def load_state(
                 item["error"] = ", ".join(str(c) for c in details) if details else "render failed"
             artifact = _resolve_against(output, render_manifest_path.parent) if output else None
             item["artifact"] = _abs(artifact) if artifact is not None else None
+            measured = _measured_duration_s(latest)
+            if measured is None:
+                for prior in reversed(shot_attempts):
+                    measured = _measured_duration_s(prior)
+                    if measured is not None:
+                        break
+            item["measured_duration_s"] = measured
+            if item["status"] != "reused":
+                item["render_s"] = _render_seconds(
+                    shot_attempts,
+                    metrics_shots if isinstance(metrics_shots, list) else None,
+                    sid,
+                )
         if item["status"] in {"passed", "reused"}:
             artifact_path = Path(item["artifact"]) if item.get("artifact") else None
             if artifact_path is None or not artifact_path.is_file():

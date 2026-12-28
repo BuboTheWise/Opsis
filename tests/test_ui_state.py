@@ -94,6 +94,55 @@ def test_apply_start_item_finish_and_cancel() -> None:
     assert state["run"]["completed"] == 1
 
 
+def test_retry_keeps_previous_qa_error() -> None:
+    state = _state()
+    apply_event(state, {
+        "schema": "ui-event/1", "app": "opsis", "run_id": "abc", "seq": 1, "type": "run_started",
+        "step": "produce", "elapsed_s": 0, "eta_s": None, "item_ids": ["shot-001"], "item": None,
+        "exit_code": None, "cancelled": False, "message": None,
+    })
+    apply_event(state, {
+        "schema": "ui-event/1", "app": "opsis", "run_id": "abc", "seq": 2, "type": "item",
+        "step": "produce", "elapsed_s": 1, "eta_s": None, "item_ids": [],
+        "item": {"id": "shot-001", "status": "running", "stage": "produce", "attempt": 1, "seed": 1000, "artifact": None, "error": None},
+        "exit_code": None, "cancelled": False, "message": None,
+    })
+    apply_event(state, {
+        "schema": "ui-event/1", "app": "opsis", "run_id": "abc", "seq": 3, "type": "item",
+        "step": "produce", "elapsed_s": 8, "eta_s": None, "item_ids": [],
+        "item": {
+            "id": "shot-001", "status": "failed", "stage": "produce", "attempt": 1, "seed": 1000,
+            "artifact": None, "error": "RESOLUTION_MISMATCH (got 832x464, expected 832x480)",
+        },
+        "exit_code": None, "cancelled": False, "message": None,
+    })
+    apply_event(state, {
+        "schema": "ui-event/1", "app": "opsis", "run_id": "abc", "seq": 4, "type": "item",
+        "step": "produce", "elapsed_s": 9, "eta_s": None, "item_ids": [],
+        "item": {"id": "shot-001", "status": "running", "stage": "produce", "attempt": 2, "seed": 1001, "artifact": None, "error": None},
+        "exit_code": None, "cancelled": False, "message": None,
+    })
+    item = state["items"][0]
+    assert item["status"] == "running"
+    assert item["attempt"] == 2
+    assert "RESOLUTION_MISMATCH" in (item["error"] or "")
+    assert item["render_started_elapsed_s"] == 1
+    apply_event(state, {
+        "schema": "ui-event/1", "app": "opsis", "run_id": "abc", "seq": 5, "type": "item",
+        "step": "produce", "elapsed_s": 20, "eta_s": None, "item_ids": [],
+        "item": {
+            "id": "shot-001", "status": "passed", "stage": "produce", "attempt": 2, "seed": 1001,
+            "artifact": None, "error": None, "measured_duration_s": 6.94, "render_s": 19,
+        },
+        "exit_code": None, "cancelled": False, "message": None,
+    })
+    item = state["items"][0]
+    assert item["status"] == "passed"
+    assert item["error"] is None
+    assert item["measured_duration_s"] == 6.94
+    assert item["render_s"] == 19
+
+
 def test_eta_uses_last_five_and_skips_reused(tmp_path: Path) -> None:
     path = tmp_path / "events.jsonl"
     clock = {"t": 0.0}

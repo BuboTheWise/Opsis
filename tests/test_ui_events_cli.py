@@ -56,6 +56,13 @@ def test_produce_and_resume_emit_events(tmp_path: Path, capsys) -> None:
     statuses = [e["item"]["status"] for e in payload if e["type"] == "item"]
     assert "running" in statuses
     assert "passed" in statuses
+    finished = [e["item"] for e in payload if e["type"] == "item" and e["item"]["status"] == "passed"]
+    assert finished
+    assert finished[0].get("render_s") is not None
+    manifest = json.loads((tmp_path / "renders" / "manifest.json").read_text(encoding="utf-8"))
+    attempt = manifest["attempts"][0]
+    assert attempt.get("wall_s") is not None
+    assert (attempt.get("qa_probe") or {}).get("duration_s") is not None
 
     events2 = tmp_path / "resume.events.jsonl"
     code = main([

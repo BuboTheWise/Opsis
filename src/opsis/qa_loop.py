@@ -516,6 +516,7 @@ def produce(
                     str(getattr(engine, "name", None) or backend_name),
                     required_model(shot),
                     seed=int(shot.get("seed") or 0),
+                    error=last_error if local_attempt > 1 else None,
                 )
                 try:
                     rendered = engine.render_shot(shot, clip, attempt, board)
@@ -568,6 +569,7 @@ def produce(
                     "output": safe_relpath(clip, out) if clip.exists() else None,
                     "sha256": sha256_file(clip) if clip.exists() else None,
                     "backend_detail": rendered.detail,
+                    "wall_s": round(time.time() - attempt_started, 1),
                 }
                 attempts.append(record)
                 if not qa.get("ok"):
@@ -638,12 +640,24 @@ def produce(
                     )
             checkpoint_done.add(str(original["id"]))
             checkpoint()
+            measured_duration_s = None
+            for rec in reversed(attempts):
+                if str(rec.get("shot_id")) != progress_id:
+                    continue
+                probe = rec.get("qa_probe") if isinstance(rec.get("qa_probe"), dict) else {}
+                if probe.get("duration_s") is not None:
+                    try:
+                        measured_duration_s = float(probe["duration_s"])
+                    except (TypeError, ValueError):
+                        measured_duration_s = None
+                break
             progress.finish(
                 progress_id,
                 "passed" if passed_path is not None else "failed",
                 None if passed_path is not None else last_error,
                 rendered=progress_attempted,
                 artifact=str(passed_path or best_path) if (passed_path or best_path) else None,
+                measured_duration_s=measured_duration_s,
             )
 
     order = {str(shot["id"]): i for i, shot in enumerate(board["shots"])}
