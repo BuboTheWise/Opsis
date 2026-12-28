@@ -1,6 +1,6 @@
 # Opsis terminal UI specification
 
-Status: **specified, not yet implemented**. This document defines `opsis tui`, a keyboard-first terminal view of the Opsis pipeline. Opsis and Melos implement the same `ui-state/1` and `ui-event/1` contracts independently; neither package depends on the other.
+Status: **implemented**. This document defines `opsis tui`, a keyboard-first terminal view of the Opsis pipeline. Opsis and Melos implement the same `ui-state/1` and `ui-event/1` contracts independently; neither package depends on the other.
 
 The existing deterministic CLI remains the only way to execute work. A small local model (about 9B) on a standalone 16 GB BC-250 box continues to drive every numbered step through the CLI, without installing or opening the TUI.
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+import struct
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -200,6 +202,212 @@ def resolution_is_480p_bucket(width: int, height: int) -> bool:
     return shorter >= BUCKET_MIN_SIDE and longer <= BUCKET_MAX_SIDE
 
 
+# WanGP aligns every requested canvas down to the model VAE block (usually 16)
+# and, for I2V, reallocates that pixel budget to the start-image aspect ratio.
+WAN_BLOCK = 16
+# When the start image is missing, still accept the common WanGP 16:9 / 9:16
+# snaps of a draft 832x480 request (848x480, 832x464, 480x848, 464x832).
+I2V_HINT_ASPECTS = ((16, 9), (9, 16))
+
+
+def wangp_align_down(value: int, block: int = WAN_BLOCK) -> int:
+    value = int(value)
+    block = max(1, int(block))
+    return max(block, (value // block) * block)
+
+
+def wangp_i2v_dimensions(
+    canvas_width: int,
+    canvas_height: int,
+    image_width: int,
+    image_height: int,
+    fit_canvas: int | None = 0,
+    block: int = WAN_BLOCK,
+) -> tuple[int, int]:
+    """Return (width, height) WanGP emits for an I2V start image.
+
+    Matches Wan2GP ``calculate_new_dimensions``: fit 0 keeps the pixel budget
+    and the image aspect, fit 1 fits inside the canvas, fit 2 crops to the
+    requested canvas. Requested canvas sides are first aligned down to ``block``.
+    """
+    canvas_width = wangp_align_down(canvas_width, block)
+    canvas_height = wangp_align_down(canvas_height, block)
+    image_width = max(1, int(image_width))
+    image_height = max(1, int(image_height))
+    if fit_canvas is None or int(fit_canvas) == 2:
+        return canvas_width, canvas_height
+    if int(fit_canvas) == 1:
+        scale1 = min(canvas_height / image_height, canvas_width / image_width)
+        scale2 = min(canvas_width / image_height, canvas_height / image_width)
+        scale = max(scale1, scale2)
+    else:
+        scale = math.sqrt((canvas_height * canvas_width) / (image_height * image_width))
+    new_height = int(round(image_height * scale / block) * block)
+    new_width = int(round(image_width * scale / block) * block)
+    return max(block, new_width), max(block, new_height)
+
+
+def probe_image_size(path: str | Path) -> tuple[int, int] | None:
+    """Read width and height from a PNG header, otherwise ffprobe."""
+    p = Path(path)
+    if not p.is_file():
+        return None
+    try:
+        header = p.read_bytes()[:24]
+    except OSError:
+        header = b""
+    if len(header) >= 24 and header[:8] == b"\x89PNG\r\n\x1a\n":
+        width, height = struct.unpack(">II", header[16:24])
+        if width > 0 and height > 0:
+            return int(width), int(height)
+    try:
+        proc = _run([
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height", "-of", "json", str(p),
+        ])
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout.decode("utf-8"))
+        stream = (data.get("streams") or [None])[0] or {}
+        width = int(stream.get("width") or 0)
+        height = int(stream.get("height") or 0)
+    except (ValueError, TypeError, IndexError):
+        return None
+    if width > 0 and height > 0:
+        return width, height
+    return None
+
+
+def shot_is_i2v(shot: dict[str, Any] | None) -> bool:
+    if not shot or shot_is_lipsync(shot):
+        return False
+    fallback = (shot.get("_attachment_notes") or {}).get("model_fallback") or {}
+    if fallback.get("to"):
+        return False
+    attachments = shot.get("_attachments") or {}
+    if attachments.get("image_start"):
+        return True
+    mode = str(shot.get("mode") or "").lower()
+    model = str(shot.get("model") or "").lower()
+    return mode == "i2v" or "i2v" in model
+
+
+def _keyframe_size_for_shot(shot: dict[str, Any] | None) -> tuple[int, int] | None:
+    if not shot:
+        return None
+    attachments = shot.get("_attachments") or {}
+    candidates = [
+        attachments.get("image_start"),
+        shot.get("keyframe"),
+        shot.get("keyframe_image"),
+    ]
+    for value in candidates:
+        if not value:
+            continue
+        size = probe_image_size(value)
+        if size:
+            return size
+    return None
+
+
+def accepted_i2v_resolutions(
+    expected_width: int,
+    expected_height: int,
+    shot: dict[str, Any] | None = None,
+) -> set[tuple[int, int]]:
+    """Sizes a WanGP I2V clip may legally have for this request."""
+    expected_width = int(expected_width)
+    expected_height = int(expected_height)
+    accepted = {
+        (expected_width, expected_height),
+        (wangp_align_down(expected_width), wangp_align_down(expected_height)),
+    }
+    images: list[tuple[int, int]] = []
+    probed = _keyframe_size_for_shot(shot)
+    if probed:
+        images.append(probed)
+    else:
+        images.append((expected_width, expected_height))
+        for aspect_w, aspect_h in I2V_HINT_ASPECTS:
+            images.append((aspect_w * 64, aspect_h * 64))
+    for image_w, image_h in images:
+        for fit in (0, 1, 2):
+            accepted.add(wangp_i2v_dimensions(expected_width, expected_height, image_w, image_h, fit))
+    return accepted
+
+
+def resolution_matches_request(
+    width: int,
+    height: int,
+    expected_width: int,
+    expected_height: int,
+    *,
+    allow_aspect_bucket: bool = False,
+    shot: dict[str, Any] | None = None,
+) -> bool:
+    width = int(width)
+    height = int(height)
+    expected_width = int(expected_width)
+    expected_height = int(expected_height)
+    if width == expected_width and height == expected_height:
+        return True
+    if allow_aspect_bucket and resolution_is_480p_bucket(width, height):
+        return True
+    aligned = (wangp_align_down(expected_width), wangp_align_down(expected_height))
+    if (width, height) == aligned:
+        return True
+    if shot_is_i2v(shot) and min(expected_width, expected_height) >= BUCKET_MIN_SIDE:
+        return (width, height) in accepted_i2v_resolutions(expected_width, expected_height, shot)
+    return False
+
+
+def format_qa_failure(
+    code: str,
+    *,
+    probe: dict[str, Any] | None = None,
+    expected_width: int | None = None,
+    expected_height: int | None = None,
+    expected_duration_s: float | None = None,
+    expected_fps: float | None = None,
+) -> str:
+    probe = probe or {}
+    if code == RESOLUTION_MISMATCH:
+        got_w = probe.get("width")
+        got_h = probe.get("height")
+        if got_w and got_h and expected_width and expected_height:
+            return f"{code} (got {int(got_w)}x{int(got_h)}, expected {int(expected_width)}x{int(expected_height)})"
+    if code == DURATION_MISMATCH and probe.get("duration_s") is not None and expected_duration_s is not None:
+        return f"{code} (got {float(probe['duration_s']):.2f}s, expected {float(expected_duration_s):.2f}s)"
+    if code == FPS_MISMATCH and probe.get("fps") is not None and expected_fps is not None:
+        return f"{code} (got {float(probe['fps']):.2f}, expected {float(expected_fps):.2f})"
+    return str(code)
+
+
+def format_qa_failures(
+    codes: list[str],
+    *,
+    probe: dict[str, Any] | None = None,
+    expected_width: int | None = None,
+    expected_height: int | None = None,
+    expected_duration_s: float | None = None,
+    expected_fps: float | None = None,
+) -> list[str]:
+    return [
+        format_qa_failure(
+            code,
+            probe=probe,
+            expected_width=expected_width,
+            expected_height=expected_height,
+            expected_duration_s=expected_duration_s,
+            expected_fps=expected_fps,
+        )
+        for code in codes
+    ]
+
+
 def evaluate_shot(
     path: str | Path,
     *,
@@ -223,8 +431,15 @@ def evaluate_shot(
             "ok": False,
             "path": Path(path).name,
             "failure_codes": codes,
+            "failure_details": list(codes),
             "hints": [HINTS[c] for c in codes],
             "probe": probe,
+            "expected": {
+                "width": expected_width,
+                "height": expected_height,
+                "duration_s": expected_duration_s,
+                "fps": expected_fps,
+            },
             "frames": {},
         }
 
@@ -244,8 +459,14 @@ def evaluate_shot(
     if expected_width and expected_height:
         width = int(probe.get("width") or 0)
         height = int(probe.get("height") or 0)
-        exact = width == int(expected_width) and height == int(expected_height)
-        if not exact and not (allow_aspect_bucket and resolution_is_480p_bucket(width, height)):
+        if not resolution_matches_request(
+            width,
+            height,
+            int(expected_width),
+            int(expected_height),
+            allow_aspect_bucket=allow_aspect_bucket,
+            shot=shot,
+        ):
             codes.append(RESOLUTION_MISMATCH)
     if expected_fps and probe.get("fps"):
         if abs(float(probe["fps"]) - float(expected_fps)) > fps_tolerance:
@@ -268,16 +489,32 @@ def evaluate_shot(
         if code in codes and code not in ordered:
             ordered.append(code)
 
+    probe_out = {
+        "width": probe.get("width"),
+        "height": probe.get("height"),
+        "duration_s": probe.get("duration_s"),
+        "fps": probe.get("fps"),
+    }
+    details = format_qa_failures(
+        ordered,
+        probe=probe_out,
+        expected_width=expected_width,
+        expected_height=expected_height,
+        expected_duration_s=expected_duration_s,
+        expected_fps=expected_fps,
+    )
     return {
         "ok": not ordered,
         "path": Path(path).name,
         "failure_codes": ordered,
+        "failure_details": details,
         "hints": [HINTS[c] for c in ordered],
-        "probe": {
-            "width": probe.get("width"),
-            "height": probe.get("height"),
-            "duration_s": probe.get("duration_s"),
-            "fps": probe.get("fps"),
+        "probe": probe_out,
+        "expected": {
+            "width": expected_width,
+            "height": expected_height,
+            "duration_s": expected_duration_s,
+            "fps": expected_fps,
         },
         "frames": stats,
     }

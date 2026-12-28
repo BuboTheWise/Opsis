@@ -571,6 +571,15 @@ def generate_keyframes(
     progress = batch_progress(
         "keyframe", [str(s["id"]) for s in selected], [str(s["id"]) for s in pending]
     )
+    try:
+        from opsis.ui_state import emit_item, emit_targets
+
+        emit_targets([str(s["id"]) for s in pending])
+        for sid in skipped:
+            dest = out / f"{sid}.png"
+            emit_item(sid, "reused", stage="keyframes", artifact=str(dest) if dest.is_file() else None)
+    except Exception:  # noqa: BLE001
+        pass
     strict = bool(selection.get("strict_ollama_handoff"))
     handoff = bool(pending) and unload_ollama and name == "wangp-cli"
     active_profile = profile or selection.get("profile") or board.get("profile")
@@ -614,6 +623,7 @@ def generate_keyframes(
                     progress.start(
                         sid, attempt, name,
                         settings["model_type"] if name == "wangp-cli" else None,
+                        seed=seed,
                     )
                     try:
                         with tempfile.TemporaryDirectory(prefix=".keyframe-", dir=str(out)) as tmp:
@@ -671,6 +681,7 @@ def generate_keyframes(
                 "done" if success else "failed",
                 None if success else redact_text(error),
                 rendered=attempted,
+                artifact=str(dest) if success and dest.is_file() else None,
             )
 
     vram = {

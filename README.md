@@ -112,9 +112,17 @@ opsis contact-sheet runs/draft
 
 The target can be a renders directory, its `shots/` directory, a keyframes directory, or a single `.mp4` file. Options: `--out`, `--cols 4`, and `--tile-width 416`.
 
-## Terminal UI (specified)
+## Terminal UI
 
-The planned `opsis tui shots.json` dashboard shows the numbered pipeline steps, shot status, progress, ETA, logs, and contact sheet paths in a terminal over SSH or tmux. It launches the existing CLI commands, so agents can continue to use those commands directly. See the [terminal UI specification](docs/tui-spec.md) for the shared state and event contract and the optional `tui` extra.
+Install the optional extra, then open the health monitor:
+
+```bash
+python -m pip install -e ".[tui]"
+opsis tui shots.json --out-dir renders --backend wangp-cli
+opsis tui shots.json --snapshot
+```
+
+`opsis tui` shows passed/failed/retrying/active/pending counts, QA failure details, live WanGP denoise progress, and a warning when consecutive shots fail with the same code. `q` detaches and leaves the render running; `x` stops it after confirmation. Reopening the TUI reattaches to a live `.tui-job.json` worker. See the [terminal UI specification](docs/tui-spec.md).
 
 ## Hardware profiles
 
@@ -205,7 +213,7 @@ opsis produce video/v18a2/shots.json --backend wangp-cli --audio master.mp3 --qu
 
 Lip-sync shots rendered with InfiniteTalk are capped at one sliding window in `--quality draft` (81 frames, about 3.24 s at 25 fps) so a preview stays near one window instead of two.
 
-The chosen preset is recorded as `"quality"` in `manifest.json`. Shot QA compares each WanGP clip with the preset it was rendered at (draft clips are about 5 s at 832x480 and 16 fps), not with the assembled output.
+The chosen preset is recorded as `"quality"` in `manifest.json`. Shot QA compares each WanGP clip with the preset it was rendered at (draft clips are about 5 s at 832x480 and 16 fps), not with the assembled output. Image-to-video clips may follow the keyframe aspect ratio, so a 16:9 start image can legally produce 832x464 or 848x480 from a 832x480 draft request.
 
 Opsis passes the hardware profile's WanGP memory profile to `wgp.py` as `--profile` (from `OPSIS_WANGP_MMGP`; `3` = HighRAM_LowVRAM on `nvidia-24g` and `amd-rocm-24g`). Each WanGP run starts in its own process group, and a timeout (`OPSIS_SHOT_TIMEOUT_S`, default 3600) or Ctrl-C kills that whole group, so no GPU worker is left running for the next attempt.
 
@@ -381,6 +389,7 @@ Queue records use anonymous worker IDs and relative paths; they do not store hos
 | `opsis storyboard` | Builds `opsis-storyboard/1` `shots.json` from a Melos manifest and/or audio |
 | `opsis qa` | Checks one clip for black frames, frozen motion, flicker, duration, size, and fps |
 | `opsis produce` | Closed-loop render, QA, retry, and assemble. Accepts `--profile`, `--gpu`, `--test [N]`, `--shots`, `--persona`, `--look`, `--burn-lyrics`, and `--quality draft\|fast\|final` |
+| `opsis tui` | Terminal health monitor for the pipeline. `--snapshot` prints `ui-state/1` JSON. Requires the optional `tui` extra |
 | `opsis persona` | `pull`, `import`, `list`, and `show` offline persona bundles |
 | `opsis score` | Hardware metrics scorecard: `show`, `record`, `validate`, and `leaderboard` (Polygraph-style `results/` + `SCORECARD.md`) |
 | `opsis capabilities` | Shows which video models, keyframes, and lip-sync jobs this machine can render |

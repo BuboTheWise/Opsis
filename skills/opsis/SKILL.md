@@ -103,7 +103,7 @@ Wan 2.2 frames are counted at 16 fps so a 5–8 s shot fits one 129-frame window
 | `FROZEN_CLIP` | Re-seed and add subject or camera motion |
 | `FLICKER_SPIKE` | Re-seed and lower guidance slightly |
 | `INVALID_VIDEO` | Render the shot again |
-| `DURATION_MISMATCH` / `RESOLUTION_MISMATCH` / `FPS_MISMATCH` | Render again at the storyboard duration, size, and fps |
+| `DURATION_MISMATCH` / `RESOLUTION_MISMATCH` / `FPS_MISMATCH` | Read the got/expected numbers in the failure detail. I2V may legally snap to the keyframe aspect (for example 832x464 from a 832x480 draft request). Otherwise render again at the requested duration, size, and fps |
 
 ## Rules
 

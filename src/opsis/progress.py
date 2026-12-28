@@ -72,11 +72,23 @@ class BatchProgress:
     def begin(self, sid: object) -> None:
         self.shot_starts[str(sid)] = self.clock()
 
-    def start(self, sid: object, attempt: int, backend: str, model: object = None) -> None:
+    def start(self, sid: object, attempt: int, backend: str, model: object = None, seed: int | None = None) -> None:
         details = f"attempt {attempt}, {backend}"
         if model:
             details += f", model {model}" if self.kind == "keyframe" else f", {model}"
         self._print(sid, f"({details}) ...")
+        try:
+            from opsis.ui_state import emit_item
+
+            emit_item(
+                str(sid),
+                "running",
+                stage="keyframes" if self.kind == "keyframe" else "produce",
+                attempt=int(attempt),
+                seed=None if seed is None else int(seed),
+            )
+        except Exception:  # noqa: BLE001 - progress events must never break a render
+            pass
 
     def remaining_after(self, sid: object) -> int:
         return len(self.pending - {str(sid)})
@@ -93,6 +105,9 @@ class BatchProgress:
         error: str | None = None,
         *,
         rendered: bool = True,
+        artifact: str | None = None,
+        attempt: int | None = None,
+        seed: int | None = None,
     ) -> None:
         key = str(sid)
         now = self.clock()
@@ -118,6 +133,29 @@ class BatchProgress:
         else:
             message = f"{status} in {format_duration(duration)} ({timing})"
         self._print(sid, message)
+        try:
+            from opsis.ui_state import emit_item
+
+            stage = "keyframes" if self.kind == "keyframe" else "produce"
+            if status in {"done", "passed"}:
+                mapped, mapped_error = "passed", None
+            elif status == "reused":
+                mapped, mapped_error = "reused", None
+            elif status == "failed":
+                mapped, mapped_error = "failed", error
+            else:
+                mapped, mapped_error = "failed", status
+            emit_item(
+                str(sid),
+                mapped,
+                stage=stage,
+                attempt=attempt,
+                seed=seed,
+                artifact=artifact,
+                error=mapped_error,
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
 
 _worker_progress: ContextVar[BatchProgress | None] = ContextVar("opsis_worker_progress", default=None)

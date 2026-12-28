@@ -17,7 +17,7 @@ from opsis.hardware import HardwareError, apply_device_env, resolve_selection
 from opsis.vram import unload_ollama_models
 from opsis.provenance import build_manifest, redact_text, safe_relpath, sha256_file, write_manifest
 from opsis.progress import batch_progress
-from opsis.qa import evaluate_shot
+from opsis.qa import evaluate_shot, format_qa_failures
 from opsis.provenance import utc_now
 from opsis.schema import load_json, validate_storyboard
 from opsis.vram import vram_handoff
@@ -460,6 +460,20 @@ def produce(
     progress = batch_progress(
         "render", [str(s["id"]) for s in render_board["shots"]], render_ids
     )
+    try:
+        from opsis.ui_state import emit_item, emit_targets
+
+        emit_targets(list(render_ids))
+        for sid, (clip, clip_status) in reused.items():
+            emit_item(
+                sid,
+                "reused" if clip_status == "passed" else "failed",
+                stage="produce",
+                artifact=str(clip),
+                error=None if clip_status == "passed" else "render failed",
+            )
+    except Exception:  # noqa: BLE001
+        pass
     handoff_enabled = unload_ollama and (bool(render_ids) or not incremental)
     with vram_handoff(enabled=handoff_enabled, base_url=ollama_url, restore=restore_ollama) as vram_report:
         for original in render_board["shots"]:
@@ -501,6 +515,7 @@ def produce(
                     progress_id, attempt,
                     str(getattr(engine, "name", None) or backend_name),
                     required_model(shot),
+                    seed=int(shot.get("seed") or 0),
                 )
                 try:
                     rendered = engine.render_shot(shot, clip, attempt, board)
@@ -544,6 +559,9 @@ def produce(
                     "seed": int(shot.get("seed") or 0),
                     "status": "passed" if qa.get("ok") else "failed",
                     "failure_codes": list(qa.get("failure_codes") or []),
+                    "failure_details": list(qa.get("failure_details") or qa.get("failure_codes") or []),
+                    "qa_probe": dict(qa.get("probe") or {}),
+                    "qa_expected": dict(qa.get("expected") or {}),
                     "hints": list(qa.get("hints") or []),
                     "motion_prompt": shot.get("motion_prompt"),
                     "guidance_scale": shot.get("guidance_scale"),
@@ -553,7 +571,17 @@ def produce(
                 }
                 attempts.append(record)
                 if not qa.get("ok"):
-                    codes = ", ".join(str(c) for c in qa.get("failure_codes") or []) or "render failed"
+                    details = list(qa.get("failure_details") or [])
+                    if not details:
+                        details = format_qa_failures(
+                            [str(c) for c in qa.get("failure_codes") or []],
+                            probe=qa.get("probe") if isinstance(qa.get("probe"), dict) else {},
+                            expected_width=(qa.get("expected") or {}).get("width") if isinstance(qa.get("expected"), dict) else None,
+                            expected_height=(qa.get("expected") or {}).get("height") if isinstance(qa.get("expected"), dict) else None,
+                            expected_duration_s=(qa.get("expected") or {}).get("duration_s") if isinstance(qa.get("expected"), dict) else None,
+                            expected_fps=(qa.get("expected") or {}).get("fps") if isinstance(qa.get("expected"), dict) else None,
+                        )
+                    codes = ", ".join(str(c) for c in details) or "render failed"
                     last_error = codes
                     if not rendered.ok and rendered.detail:
                         last_error += f" ({redact_text(str(rendered.detail)).strip()[-300:]})"
@@ -615,6 +643,7 @@ def produce(
                 "passed" if passed_path is not None else "failed",
                 None if passed_path is not None else last_error,
                 rendered=progress_attempted,
+                artifact=str(passed_path or best_path) if (passed_path or best_path) else None,
             )
 
     order = {str(shot["id"]): i for i, shot in enumerate(board["shots"])}

@@ -1,0 +1,352 @@
+"""Read-only adapter from Opsis storyboards and manifests to ui-state/1."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from opsis.schema import JOB_SCHEMA, STORYBOARD_SCHEMA, validate_job, validate_storyboard
+from opsis.ui_state import make_item, make_state, validate_state
+
+VALID_BACKENDS = {"mock", "wangp-cli", "wangp-mcp", "comfyui"}
+VALID_QUALITY = {"draft", "fast", "final"}
+STEP_DEFS = (
+    (1, "storyboard", "Plan"),
+    (2, "keyframes", "Keyframes + contact sheet"),
+    (3, "produce", "Video production + contact sheet"),
+    (4, "assemble", "Assemble"),
+)
+
+
+def _read_json(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _optional_manifest(path: Path, warnings: list[str]) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        doc = _read_json(path)
+    except (OSError, ValueError):
+        warnings.append(f"could not parse {path.name}")
+        return None
+    if not isinstance(doc, dict):
+        warnings.append(f"{path.name} is not an object")
+        return None
+    return doc
+
+
+def _abs(path: Path | None) -> str | None:
+    if path is None:
+        return None
+    return str(path.resolve())
+
+
+def _resolve_against(value: Any, base: Path) -> Path | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    path = Path(value)
+    if not path.is_absolute():
+        path = base / path
+    return path
+
+
+def _load_input(input_path: Path) -> tuple[dict[str, Any], Path, dict[str, Any] | None]:
+    if not input_path.is_file():
+        raise ValueError(f"{input_path.name}: file not found")
+    try:
+        doc = _read_json(input_path)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{input_path.name}: invalid JSON ({exc})") from exc
+    if not isinstance(doc, dict):
+        raise ValueError(f"{input_path.name}: expected a JSON object")
+    job = None
+    if doc.get("schema") == JOB_SCHEMA:
+        try:
+            job = validate_job(doc)
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"{input_path.name}: {exc}") from exc
+        storyboard = Path(str(job["storyboard"]))
+        if not storyboard.is_absolute():
+            storyboard = input_path.parent / storyboard
+        if not storyboard.is_file():
+            raise ValueError(f"{input_path.name}: storyboard not found")
+        try:
+            board = validate_storyboard(_read_json(storyboard))
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"{storyboard.name}: {exc}") from exc
+        return board, storyboard.resolve(), job
+    if doc.get("schema") != STORYBOARD_SCHEMA:
+        raise ValueError(f"{input_path.name}: expected {STORYBOARD_SCHEMA} or {JOB_SCHEMA}")
+    try:
+        board = validate_storyboard(doc)
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"{input_path.name}: {exc}") from exc
+    return board, input_path.resolve(), None
+
+
+def _hardware_profile(
+    profile: str | None,
+    render_manifest: dict[str, Any] | None,
+    board: dict[str, Any],
+) -> str:
+    if profile:
+        return str(profile)
+    env = os.environ.get("OPSIS_PROFILE", "").strip()
+    if env:
+        return env
+    try:
+        from opsis.hardware import load_config
+
+        cfg = load_config() or {}
+        if cfg.get("profile"):
+            return str(cfg["profile"])
+    except Exception:  # noqa: BLE001
+        pass
+    selection = (render_manifest or {}).get("hardware_selection")
+    if isinstance(selection, dict) and selection.get("profile"):
+        return str(selection["profile"])
+    if board.get("profile"):
+        return str(board["profile"])
+    return "auto"
+
+
+def _backend(
+    backend: str | None,
+    render_manifest: dict[str, Any] | None,
+    job: dict[str, Any] | None,
+) -> str:
+    if backend:
+        return str(backend)
+    recorded = (render_manifest or {}).get("backend")
+    if recorded in VALID_BACKENDS:
+        return str(recorded)
+    if job is not None:
+        return str(job.get("backend") or "mock")
+    try:
+        from opsis.hardware import load_config
+
+        cfg = load_config() or {}
+        if cfg.get("backend") in VALID_BACKENDS:
+            return str(cfg["backend"])
+    except Exception:  # noqa: BLE001
+        pass
+    return "wangp-cli"
+
+
+def _aggregate(manifest: dict[str, Any] | None, items: list[dict[str, Any]]) -> str:
+    if manifest is None:
+        return "queued"
+    if manifest.get("status") == "running":
+        return "running"
+    if any(item.get("status") == "failed" for item in items):
+        return "failed"
+    if items and all(item.get("status") in {"passed", "reused"} for item in items):
+        return "reused" if all(item.get("status") == "reused" for item in items) else "passed"
+    return "queued"
+
+
+def _latest_attempt(attempts: list[Any], shot_id: str) -> dict[str, Any] | None:
+    matched = [
+        a for a in attempts
+        if isinstance(a, dict) and str(a.get("shot_id")) == shot_id
+    ]
+    if not matched:
+        return None
+    return max(matched, key=lambda a: int(a.get("attempt") or 0))
+
+
+def load_state(
+    input_path: str | Path,
+    out_dir: str | Path | None = None,
+    *,
+    step: str = "produce",
+    profile: str | None = None,
+    backend: str | None = None,
+) -> dict[str, Any]:
+    source = Path(input_path)
+    board, storyboard_path, job = _load_input(source)
+    project_dir = storyboard_path.parent
+    renders = Path(out_dir).resolve() if out_dir is not None else (project_dir / "renders")
+    warnings: list[str] = []
+    key_manifest_path = project_dir / "keyframes" / "manifest.json"
+    render_manifest_path = renders / "manifest.json"
+    key_manifest = _optional_manifest(key_manifest_path, warnings)
+    render_manifest = _optional_manifest(render_manifest_path, warnings)
+
+    items: list[dict[str, Any]] = []
+    view_keyframes = step == "keyframes"
+    for shot in board["shots"]:
+        sid = str(shot["id"])
+        item = make_item(
+            sid,
+            label=sid,
+            section=str(shot.get("mode") or "i2v"),
+            stage="keyframes" if view_keyframes else "produce",
+            duration_s=shot.get("duration_s"),
+            seed=shot.get("seed"),
+        )
+        if view_keyframes:
+            records = (key_manifest or {}).get("keyframes") if key_manifest else None
+            rec = records.get(sid) if isinstance(records, dict) else None
+            skipped = set(str(x) for x in ((key_manifest or {}).get("skipped") or []))
+            if isinstance(rec, dict):
+                status = rec.get("status")
+                if status == "passed":
+                    item["status"] = "reused" if sid in skipped else "passed"
+                elif status == "failed":
+                    item["status"] = "failed"
+                    item["error"] = rec.get("error")
+                if rec.get("generation") is not None:
+                    item["attempt"] = rec.get("generation")
+                if rec.get("seed") is not None:
+                    item["seed"] = rec.get("seed")
+                artifact = _resolve_against(rec.get("output"), key_manifest_path.parent)
+                item["artifact"] = _abs(artifact) if artifact is not None else None
+        else:
+            attempts = list((render_manifest or {}).get("attempts") or [])
+            latest = _latest_attempt(attempts, sid)
+            if latest:
+                if latest.get("attempt") is not None:
+                    item["attempt"] = latest.get("attempt")
+                if latest.get("seed") is not None:
+                    item["seed"] = latest.get("seed")
+            selected = ((render_manifest or {}).get("selected_clips") or {}).get(sid)
+            status = None
+            output = None
+            if isinstance(selected, dict):
+                status = selected.get("status")
+                output = selected.get("output")
+                if status == "passed":
+                    item["status"] = "passed"
+                elif status == "failed":
+                    item["status"] = "failed"
+                elif status == "missing":
+                    item["status"] = "queued"
+            elif latest:
+                if latest.get("status") in {"passed", "failed"}:
+                    item["status"] = latest.get("status")
+                output = latest.get("output")
+            if (
+                item["status"] == "passed"
+                and latest
+                and latest.get("backend_detail") == "reused existing clip"
+            ):
+                item["status"] = "reused"
+            failed_shots = {str(x) for x in ((render_manifest or {}).get("failed_shots") or [])}
+            if sid in failed_shots:
+                item["status"] = "failed"
+            if item["status"] == "failed":
+                details = (latest or {}).get("failure_details") or (latest or {}).get("failure_codes") or []
+                item["error"] = ", ".join(str(c) for c in details) if details else "render failed"
+            artifact = _resolve_against(output, render_manifest_path.parent) if output else None
+            item["artifact"] = _abs(artifact) if artifact is not None else None
+        if item["status"] in {"passed", "reused"}:
+            artifact_path = Path(item["artifact"]) if item.get("artifact") else None
+            if artifact_path is None or not artifact_path.is_file():
+                item["status"] = "queued"
+                item["artifact"] = None
+                warnings.append(f"{sid} artifact is missing on disk")
+        items.append(item)
+
+    key_items = items if view_keyframes else [
+        make_item(str(shot["id"]), stage="keyframes") for shot in board["shots"]
+    ]
+    if not view_keyframes:
+        # Recompute keyframe step from the keyframe manifest independently.
+        key_items = []
+        for shot in board["shots"]:
+            sid = str(shot["id"])
+            item = make_item(sid, stage="keyframes")
+            records = (key_manifest or {}).get("keyframes") if key_manifest else None
+            rec = records.get(sid) if isinstance(records, dict) else None
+            skipped = set(str(x) for x in ((key_manifest or {}).get("skipped") or []))
+            if isinstance(rec, dict):
+                if rec.get("status") == "passed":
+                    item["status"] = "reused" if sid in skipped else "passed"
+                elif rec.get("status") == "failed":
+                    item["status"] = "failed"
+            key_items.append(item)
+
+    produce_items = items if not view_keyframes else []
+    if view_keyframes:
+        produce_items = []
+        for shot in board["shots"]:
+            sid = str(shot["id"])
+            item = make_item(sid, stage="produce")
+            selected = ((render_manifest or {}).get("selected_clips") or {}).get(sid)
+            if isinstance(selected, dict):
+                if selected.get("status") == "passed":
+                    item["status"] = "passed"
+                elif selected.get("status") == "failed":
+                    item["status"] = "failed"
+            produce_items.append(item)
+
+    active_manifest = key_manifest if view_keyframes else render_manifest
+    active_manifest_path = key_manifest_path if view_keyframes else render_manifest_path
+    contact = None
+    if isinstance((active_manifest or {}).get("outputs"), dict):
+        raw = active_manifest["outputs"].get("contact_sheet")
+        resolved = _resolve_against(raw, active_manifest_path.parent) if isinstance(raw, str) else None
+        if resolved is not None:
+            contact = _abs(resolved)
+    if contact is None:
+        beside = active_manifest_path.parent / "contact-sheet.jpg"
+        if beside.is_file():
+            contact = _abs(beside)
+    final = renders / "final.mp4"
+    assemble_status = "queued"
+    if final.is_file() and (render_manifest or {}).get("status") in {"passed", "best_effort"}:
+        assemble_status = "passed"
+
+    steps = []
+    statuses = {
+        "storyboard": "passed",
+        "keyframes": _aggregate(key_manifest, key_items if view_keyframes else key_items),
+        "produce": _aggregate(render_manifest, produce_items if not view_keyframes else produce_items),
+        "assemble": assemble_status,
+    }
+    # When viewing produce, keyframe aggregation should still use keyframe items.
+    if not view_keyframes:
+        statuses["keyframes"] = _aggregate(key_manifest, key_items)
+        statuses["produce"] = _aggregate(render_manifest, items)
+    else:
+        statuses["keyframes"] = _aggregate(key_manifest, items)
+        statuses["produce"] = _aggregate(render_manifest, produce_items)
+
+    for number, sid, label in STEP_DEFS:
+        steps.append({"number": number, "id": sid, "label": label, "status": statuses[sid]})
+
+    quality = (render_manifest or {}).get("quality")
+    if quality not in VALID_QUALITY:
+        quality = "draft"
+    artifacts = {
+        "manifest": _abs(active_manifest_path) if active_manifest_path.is_file() else None,
+        "contact_sheet": contact,
+        "final": _abs(final) if final.is_file() else None,
+        "review": contact,
+        "history": [],
+    }
+    state = make_state(
+        {
+            "name": project_dir.name,
+            "input": _abs(source if job is None else source),
+            "out_dir": _abs(renders),
+            "hardware_profile": _hardware_profile(profile, render_manifest, board),
+        },
+        steps,
+        items,
+        step if step in {s[1] for s in STEP_DEFS} else "produce",
+        artifacts=artifacts,
+        options={
+            "backend": _backend(backend, render_manifest, job),
+            "quality": quality,
+            "allow_best_effort": bool((render_manifest or {}).get("allow_best_effort")),
+        },
+        warnings=warnings,
+    )
+    # project.input should be the path the user opened.
+    state["project"]["input"] = _abs(source)
+    return validate_state(state)

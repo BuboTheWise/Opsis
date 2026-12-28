@@ -845,7 +845,17 @@ class _QueueProgress(BatchProgress):
     def begin(self, sid: object) -> None:
         pass
 
-    def finish(self, sid: object, status: str, error: str | None = None, *, rendered: bool = True) -> None:
+    def finish(
+        self,
+        sid: object,
+        status: str,
+        error: str | None = None,
+        *,
+        rendered: bool = True,
+        artifact: str | None = None,
+        attempt: int | None = None,
+        seed: int | None = None,
+    ) -> None:
         pass
 
     def start_shot(self, sid: str) -> None:

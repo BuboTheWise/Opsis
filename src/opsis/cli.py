@@ -866,6 +866,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument("--json", action="store_true")
+    p.add_argument("--progress-jsonl", default=None, help="Write ui-event/1 NDJSON progress to this file")
     from opsis.distributed_cli import add_render_flags
 
     add_render_flags(p, video=True)
@@ -915,6 +916,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tile-width", type=int, default=416, help="Width of each tile in pixels (default 416)")
     p.add_argument("--storyboard", default=None, help="Optional shots.json for shot order")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--progress-jsonl", default=None, help="Write ui-event/1 NDJSON progress to this file")
     p.set_defaults(func=cmd_contact_sheet)
 
     p = sub.add_parser("keyframes", help="Generate one scene still per shot and a contact sheet")
@@ -933,6 +935,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-unload-ollama", action="store_true")
     p.add_argument("--no-restore-ollama", action="store_true")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--progress-jsonl", default=None, help="Write ui-event/1 NDJSON progress to this file")
     from opsis.distributed_cli import add_render_flags
 
     add_render_flags(p, video=False)
@@ -947,17 +950,159 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-best-effort", action="store_true")
     p.add_argument("--burn-lyrics", action="store_true", help="Burn lyric subtitles into the assembled video")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--progress-jsonl", default=None, help="Write ui-event/1 NDJSON progress to this file")
     p.set_defaults(func=cmd_assemble)
+
+    p = sub.add_parser("tui", help="Open the Opsis terminal dashboard")
+    p.add_argument("input", nargs="?", default="shots.json", help="Storyboard or Opsis job file")
+    p.add_argument("--out-dir", default=None)
+    p.add_argument("--backend", default=None, choices=["mock", "wangp-cli", "wangp-mcp", "comfyui"])
+    p.add_argument("--profile", default=None)
+    p.add_argument("--audio", default=None)
+    p.add_argument("--quality", default=None, choices=["draft", "fast", "final"])
+    p.add_argument("--snapshot", action="store_true", help="Print ui-state/1 JSON and exit")
+    p.set_defaults(func=cmd_tui)
+
     from opsis.distributed_cli import add_distributed_parsers
 
     add_distributed_parsers(sub)
     return parser
 
 
+_PROGRESS_STEPS = {
+    "keyframes": "keyframes",
+    "produce": "produce",
+    "assemble": "assemble",
+    "contact-sheet": "contact-sheet",
+}
+
+
+def _progress_input_paths(args: argparse.Namespace) -> list[Path]:
+    paths: list[Path] = []
+    for attr in ("input", "storyboard", "target", "manifest"):
+        value = getattr(args, attr, None)
+        if value:
+            paths.append(Path(value))
+    return paths
+
+
+def _validate_progress_path(args: argparse.Namespace, path: Path) -> str | None:
+    resolved = path.expanduser().resolve()
+    if resolved.name in {"manifest.json", "shots.json", "job.json"}:
+        return "--progress-jsonl must name a separate event file"
+    for candidate in _progress_input_paths(args):
+        try:
+            if candidate.expanduser().resolve() == resolved:
+                return "--progress-jsonl must name a separate event file"
+        except OSError:
+            continue
+    return None
+
+
+def cmd_tui(args: argparse.Namespace) -> int:
+    from opsis.ui_manifest import load_state
+
+    input_path = Path(args.input).expanduser()
+    try:
+        resolved_input = input_path.resolve()
+        project_dir = resolved_input.parent
+        if resolved_input.suffix == ".json":
+            try:
+                doc = load_json(resolved_input)
+            except (OSError, ValueError, json.JSONDecodeError):
+                doc = None
+            if isinstance(doc, dict) and doc.get("schema") == "opsis-job/1":
+                storyboard = Path(str(doc.get("storyboard") or ""))
+                if not storyboard.is_absolute():
+                    storyboard = resolved_input.parent / storyboard
+                project_dir = storyboard.resolve().parent
+        out_dir = Path(args.out_dir).expanduser().resolve() if args.out_dir else (project_dir / "renders")
+        state = load_state(
+            resolved_input,
+            out_dir,
+            profile=args.profile,
+            backend=args.backend,
+        )
+    except ValueError as exc:
+        print(f"opsis tui: {exc}", file=sys.stderr)
+        return 2
+    if args.quality:
+        state["options"]["quality"] = args.quality
+    if args.snapshot:
+        print(json.dumps(state, indent=2))
+        return 0
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print("opsis tui requires an interactive terminal; use --snapshot for JSON state", file=sys.stderr)
+        return 2
+    try:
+        import textual  # noqa: F401
+    except ImportError:
+        print(
+            'opsis tui requires the optional Textual dependency. Install it from the Opsis checkout with: python -m pip install -e ".[tui]"',
+            file=sys.stderr,
+        )
+        return 2
+    config = {
+        "input": str(resolved_input),
+        "out_dir": str(out_dir),
+        "backend": args.backend,
+        "profile": args.profile,
+        "audio": str(Path(args.audio).expanduser().resolve()) if args.audio else None,
+        "quality": args.quality,
+        "quality_changed": False,
+    }
+    from opsis.tui import run_app
+
+    return int(run_app(config) or 0)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    progress_path = getattr(args, "progress_jsonl", None)
+    if not progress_path:
+        return int(args.func(args))
+    event_path = Path(progress_path)
+    error = _validate_progress_path(args, event_path)
+    if error:
+        print(error, file=sys.stderr)
+        return 2
+    step = _PROGRESS_STEPS.get(getattr(args, "command", ""), getattr(args, "command", "produce"))
+    import signal
+
+    from opsis.ui_state import event_session
+
+    previous_term = None
+
+    def _on_term(signum, frame):  # noqa: ARG001
+        raise KeyboardInterrupt
+
+    in_main = False
+    try:
+        import threading
+
+        in_main = threading.current_thread() is threading.main_thread()
+    except Exception:  # noqa: BLE001
+        in_main = False
+    if in_main:
+        previous_term = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, _on_term)
+    try:
+        with event_session(event_path, step) as writer:
+            writer.emit("run_started")
+            try:
+                code = int(args.func(args))
+            except KeyboardInterrupt:
+                writer.emit("run_finished", exit_code=130, cancelled=True)
+                raise
+            except Exception as exc:
+                writer.emit("run_finished", exit_code=1, message=exc.__class__.__name__)
+                raise
+            writer.emit("run_finished", exit_code=code)
+            return code
+    finally:
+        if in_main and previous_term is not None:
+            signal.signal(signal.SIGTERM, previous_term)
 
 
 if __name__ == "__main__":

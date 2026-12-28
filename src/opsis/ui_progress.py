@@ -1,0 +1,158 @@
+"""Parse renderer progress lines and derive TUI health summaries."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+STEP_RE = re.compile(
+    r"\[(?P<step>\d+)\s*/\s*(?P<steps>\d+)\]"
+    r"(?:\s*Sliding Window\s*(?P<window>\d+)\s*/\s*(?P<windows>\d+))?"
+    r"(?:\s*-\s*(?P<stage>[^|\r\n]+))?"
+    r"(?:\|\s*Phase\s*(?P<phase>\d+)\s*/\s*(?P<phases>\d+)\s*(?P<phase_name>[^\r\n]+))?",
+    re.IGNORECASE,
+)
+WINDOW_RE = re.compile(r"Sliding Window\s*(\d+)\s*/\s*(\d+)", re.IGNORECASE)
+PHASE_RE = re.compile(r"Phase\s*(\d+)\s*/\s*(\d+)\s*([^\r\n|]+)", re.IGNORECASE)
+LOAD_RE = re.compile(r"(loading|preload|vram|model load|loaded model)", re.IGNORECASE)
+ATTEMPT_RE = re.compile(r"attempt\s+(\d+)", re.IGNORECASE)
+QA_CODE_RE = re.compile(
+    r"\b(BLACK_FRAMES|FROZEN_CLIP|INVALID_VIDEO|FLICKER_SPIKE|DURATION_MISMATCH|RESOLUTION_MISMATCH|FPS_MISMATCH|UNKNOWN_MODEL_TYPE)\b"
+)
+
+
+def parse_renderer_progress(line: str) -> dict[str, Any] | None:
+    text = " ".join(str(line or "").replace("\r", " ").split())
+    if not text:
+        return None
+    info: dict[str, Any] = {"raw": text}
+    match = STEP_RE.search(text)
+    if match:
+        info["step"] = int(match.group("step"))
+        info["steps"] = int(match.group("steps"))
+        if match.group("window"):
+            info["window"] = int(match.group("window"))
+            info["windows"] = int(match.group("windows"))
+        if match.group("stage"):
+            info["stage"] = match.group("stage").strip(" -")
+        if match.group("phase"):
+            info["phase"] = int(match.group("phase"))
+            info["phases"] = int(match.group("phases"))
+            info["phase_name"] = (match.group("phase_name") or "").strip()
+    window = WINDOW_RE.search(text)
+    if window and "window" not in info:
+        info["window"] = int(window.group(1))
+        info["windows"] = int(window.group(2))
+    phase = PHASE_RE.search(text)
+    if phase and "phase" not in info:
+        info["phase"] = int(phase.group(1))
+        info["phases"] = int(phase.group(2))
+        info["phase_name"] = phase.group(3).strip()
+    if LOAD_RE.search(text):
+        info["loading"] = True
+        info.setdefault("stage", "model load")
+    attempt = ATTEMPT_RE.search(text)
+    if attempt:
+        info["attempt"] = int(attempt.group(1))
+    if len(info) == 1:
+        return None
+    return info
+
+
+def format_inner_progress(info: dict[str, Any] | None) -> str:
+    if not info:
+        return "idle"
+    parts: list[str] = []
+    if info.get("loading") and not info.get("step"):
+        parts.append("model load / VRAM preload")
+    if info.get("window") and info.get("windows"):
+        parts.append(f"window {info['window']}/{info['windows']}")
+    if info.get("step") and info.get("steps"):
+        parts.append(f"denoise {info['step']}/{info['steps']}")
+    if info.get("phase_name"):
+        parts.append(str(info["phase_name"]))
+    elif info.get("stage"):
+        parts.append(str(info["stage"]))
+    return " · ".join(parts) if parts else str(info.get("raw") or "working")
+
+
+def health_counts(state: dict[str, Any], *, max_attempts: int = 3) -> dict[str, int]:
+    counts = {
+        "passed": 0,
+        "failed": 0,
+        "retrying": 0,
+        "active": 0,
+        "pending": 0,
+        "skipped": 0,
+        "total": 0,
+    }
+    for item in state.get("items") or []:
+        counts["total"] += 1
+        status = item.get("status")
+        attempt = item.get("attempt")
+        if status == "passed":
+            counts["passed"] += 1
+        elif status == "reused":
+            counts["skipped"] += 1
+        elif status == "failed":
+            counts["failed"] += 1
+        elif status == "running":
+            counts["active"] += 1
+            if isinstance(attempt, int) and attempt > 1:
+                counts["retrying"] += 1
+        else:
+            counts["pending"] += 1
+    done = counts["passed"] + counts["failed"] + counts["skipped"]
+    counts["percent"] = int(round(done / counts["total"] * 100)) if counts["total"] else 0
+    counts["max_attempts"] = max_attempts
+    return counts
+
+
+def anomaly_alerts(state: dict[str, Any], *, max_attempts: int = 3) -> list[str]:
+    alerts: list[str] = []
+    items = list(state.get("items") or [])
+    failed = [item for item in items if item.get("status") == "failed"]
+    if failed:
+        codes = []
+        for item in failed:
+            error = str(item.get("error") or "")
+            match = QA_CODE_RE.search(error)
+            codes.append(match.group(1) if match else error or "failed")
+        alerts.append(
+            f"{len(failed)} shot(s) failed QA ({', '.join(sorted(set(codes)))}). "
+            "Inspect the failed shots before spending more GPU time."
+        )
+    retrying = [
+        item for item in items
+        if item.get("status") == "running" and isinstance(item.get("attempt"), int) and int(item["attempt"]) > 1
+    ]
+    if retrying:
+        labels = ", ".join(
+            f"{item['id']} attempt {item['attempt']}/{max_attempts}" for item in retrying
+        )
+        alerts.append(f"Retrying {labels}. Repeated QA failures usually mean a systemic problem.")
+    consecutive = 1
+    last_code = None
+    worst = 1
+    worst_code = None
+    for item in items:
+        if item.get("status") != "failed":
+            consecutive = 1
+            last_code = None
+            continue
+        match = QA_CODE_RE.search(str(item.get("error") or ""))
+        code = match.group(1) if match else str(item.get("error") or "failed")
+        if code == last_code:
+            consecutive += 1
+        else:
+            consecutive = 1
+            last_code = code
+        if consecutive > worst:
+            worst = consecutive
+            worst_code = code
+    if worst >= 2 and worst_code:
+        alerts.append(
+            f"{worst} consecutive shots failed with {worst_code}. "
+            "Stop or inspect before burning more GPU hours; retries will likely fail the same way."
+        )
+    return alerts

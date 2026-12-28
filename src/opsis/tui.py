@@ -1,0 +1,432 @@
+"""Opsis Textual dashboard: a render-health monitor over ui-state/1."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.screen import ModalScreen
+from textual.widgets import DataTable, Footer, ProgressBar, RichLog, Static
+
+from opsis.progress import format_duration, format_eta
+from opsis.ui_controller import Controller
+from opsis.ui_gpu import format_gpu_vitals, read_gpu_vitals
+from opsis.ui_progress import anomaly_alerts, format_inner_progress, health_counts, parse_renderer_progress
+
+
+def _plain(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
+def _home_prefix(path: str | None) -> str:
+    if not path:
+        return "not available"
+    home = str(Path.home())
+    if path.startswith(home):
+        return "~" + path[len(home):]
+    return path
+
+
+class InspectModal(ModalScreen[None]):
+    BINDINGS = [Binding("escape", "dismiss_modal", "Close")]
+
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self._text = text
+
+    def compose(self) -> ComposeResult:
+        yield Static(self._text, id="ui-inspect")
+
+    def action_dismiss_modal(self) -> None:
+        self.dismiss(None)
+
+
+class ConfirmModal(ModalScreen[bool]):
+    BINDINGS = [
+        Binding("y", "yes", "Stop"),
+        Binding("n", "no", "Keep running"),
+        Binding("escape", "no", "Keep running"),
+    ]
+
+    def compose(self) -> ComposeResult:
+        yield Static(
+            "Stop the running job? This sends SIGTERM to the worker. Press y to stop, n to keep it running.",
+            id="ui-confirm",
+        )
+
+    def action_yes(self) -> None:
+        self.dismiss(True)
+
+    def action_no(self) -> None:
+        self.dismiss(False)
+
+
+class OpsisApp(App[None]):
+    CSS = """
+    Screen { layout: vertical; }
+    #ui-header, #ui-steps, #ui-health, #ui-alert, #ui-inner, #ui-gpu, #ui-timing, #ui-message {
+        height: auto;
+        padding: 0 1;
+    }
+    #ui-alert { color: #ffcc66; }
+    #ui-health { color: #9cdcfe; }
+    #ui-body { height: 1fr; }
+    #ui-items { width: 3fr; }
+    #ui-side { width: 2fr; }
+    #ui-log { height: 1fr; }
+    #ui-inspect-pane { height: 8; }
+    """
+    BINDINGS = [
+        Binding("q", "quit_detach", "Detach", priority=True),
+        Binding("ctrl+c", "quit_detach", "Detach", priority=True),
+        Binding("1", "step_1", "Plan"),
+        Binding("2", "step_2", "Keyframes"),
+        Binding("3", "step_3", "Produce"),
+        Binding("4", "step_4", "Assemble"),
+        Binding("space", "toggle_mark", "Mark"),
+        Binding("enter", "inspect", "Inspect"),
+        Binding("i", "inspect", "Inspect"),
+        Binding("f", "refresh", "Refresh"),
+        Binding("s", "start_step", "Start"),
+        Binding("r", "reroll", "Re-roll"),
+        Binding("v", "cycle_quality", "Quality"),
+        Binding("b", "toggle_best", "Best-effort"),
+        Binding("c", "contact", "Contact"),
+        Binding("x", "stop_job", "Stop"),
+        Binding("l", "toggle_log", "Log"),
+    ]
+
+    def __init__(self, config: dict[str, Any]) -> None:
+        super().__init__()
+        self.config = dict(config)
+        self.controller = Controller(config)
+        self.marked: set[str] = set()
+        self.highlight_id: str | None = None
+        self.show_log = True
+        self.inner: dict[str, Any] | None = None
+        self._last_log_len = 0
+        self._prev_handlers: dict[int, Any] = {}
+
+    def compose(self) -> ComposeResult:
+        yield Static("", id="ui-header")
+        yield Static("", id="ui-steps")
+        yield Static("", id="ui-health")
+        yield Static("", id="ui-alert")
+        yield Static("", id="ui-inner")
+        yield Static("", id="ui-gpu")
+        with Horizontal(id="ui-body"):
+            yield DataTable(id="ui-items", cursor_type="row")
+            with Vertical(id="ui-side"):
+                yield ProgressBar(id="ui-progress", total=100, show_eta=False)
+                yield Static("", id="ui-timing")
+                yield Static("", id="ui-inspect-pane")
+                yield RichLog(id="ui-log", max_lines=1000, markup=False, highlight=False, wrap=True)
+        yield Static("", id="ui-message")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        table = self.query_one("#ui-items", DataTable)
+        table.add_columns("ID", "Section", "Status", "Duration", "Attempt / Seed", "QA")
+        self._install_signals()
+        self.refresh_view()
+        self.set_interval(0.25, self._tick)
+        self.set_interval(1.0, self._idle_refresh)
+        self.set_interval(2.0, self._gpu_refresh)
+
+    def on_resize(self) -> None:
+        body = self.query_one("#ui-body")
+        body.styles.layout = "vertical" if self.size.width < 100 else "horizontal"
+
+    def _install_signals(self) -> None:
+        import signal
+
+        def _detach(signum, frame):  # noqa: ARG001
+            self.controller.detach()
+            self.exit()
+
+        for sig in (getattr(signal, "SIGHUP", None), getattr(signal, "SIGTERM", None)):
+            if sig is None:
+                continue
+            self._prev_handlers[sig] = signal.getsignal(sig)
+            signal.signal(sig, _detach)
+
+    def on_unmount(self) -> None:
+        import signal
+
+        try:
+            self.controller.close()
+        finally:
+            for sig, handler in self._prev_handlers.items():
+                signal.signal(sig, handler)
+
+    def _tick(self) -> None:
+        try:
+            self.controller.poll()
+        except Exception as exc:  # noqa: BLE001
+            self.query_one("#ui-message", Static).update(str(exc))
+            return
+        self._consume_logs()
+        self.refresh_view()
+
+    def _idle_refresh(self) -> None:
+        if self.controller.running:
+            return
+        try:
+            self.controller.refresh()
+        except Exception as exc:  # noqa: BLE001
+            self.query_one("#ui-message", Static).update(str(exc))
+            return
+        self.refresh_view()
+
+    def _gpu_refresh(self) -> None:
+        text = format_gpu_vitals(read_gpu_vitals())
+        self.query_one("#ui-gpu", Static).update(text)
+
+    def _consume_logs(self) -> None:
+        log = self.query_one("#ui-log", RichLog)
+        lines = list(self.controller.logs)
+        new = lines[self._last_log_len :]
+        self._last_log_len = len(lines)
+        for line in new:
+            parsed = parse_renderer_progress(line)
+            if parsed:
+                self.inner = parsed
+            if self.show_log:
+                log.write(_plain(line))
+
+    def refresh_view(self) -> None:
+        state = self.controller.state
+        project = state.get("project") or {}
+        options = state.get("options") or {}
+        header = (
+            f"Opsis | {_plain(project.get('name'))} | Profile: {_plain(project.get('hardware_profile'))} | "
+            f"{_plain(options.get('backend'))} {_plain(options.get('quality'))}"
+        )
+        self.query_one("#ui-header", Static).update(header)
+        parts = []
+        for step in state.get("steps") or []:
+            label = f"Step {step.get('number')} {step.get('label')} [{step.get('status')}]"
+            if step.get("id") == state.get("active_step"):
+                label = f">{label}<"
+            parts.append(label)
+        self.query_one("#ui-steps", Static).update(" -> ".join(parts))
+
+        counts = health_counts(state)
+        worker = self.controller.worker_status()
+        run = state.get("run") or {}
+        elapsed = format_duration(float(run.get("elapsed_s") or 0))
+        eta = "--" if run.get("eta_s") is None else format_eta(float(run.get("eta_s") or 0))
+        worker_txt = "idle"
+        if worker.get("alive"):
+            worker_txt = f"PID {worker.get('pid')} alive"
+            if worker.get("detached"):
+                worker_txt += " detached"
+        health = (
+            f"Passed {counts['passed']}  Failed {counts['failed']}  Retrying {counts['retrying']}  "
+            f"Active {counts['active']}  Pending {counts['pending']}  Skipped {counts['skipped']}  "
+            f"{counts['percent']}%  Elapsed {elapsed}  ETA {eta}  Worker {worker_txt}"
+        )
+        self.query_one("#ui-health", Static).update(health)
+        alerts = anomaly_alerts(state)
+        self.query_one("#ui-alert", Static).update(" | ".join(alerts))
+        self.query_one("#ui-inner", Static).update("Live: " + format_inner_progress(self.inner))
+
+        table = self.query_one("#ui-items", DataTable)
+        selected = self.highlight_id
+        table.clear()
+        for item in state.get("items") or []:
+            item_id = str(item["id"])
+            shown = f"*{item_id}" if item_id in self.marked else item_id
+            duration = "-" if item.get("duration_s") is None else f"{item['duration_s']}s"
+            attempt = "-" if item.get("attempt") is None else str(item.get("attempt"))
+            seed = "-" if item.get("seed") is None else str(item.get("seed"))
+            qa = _plain(item.get("error") or "")
+            table.add_row(
+                shown,
+                _plain(item.get("section")),
+                _plain(item.get("status")),
+                duration,
+                f"{attempt} / {seed}",
+                qa,
+                key=item_id,
+            )
+        if selected:
+            try:
+                table.move_cursor(row=table.get_row_index(selected))
+            except Exception:  # noqa: BLE001
+                pass
+        total = counts["total"] or 1
+        done = counts["passed"] + counts["failed"] + counts["skipped"]
+        self.query_one("#ui-progress", ProgressBar).update(progress=int(done / total * 100))
+        completed = run.get("completed") if run.get("total") else done
+        total_run = run.get("total") or counts["total"]
+        self.query_one("#ui-timing", Static).update(
+            f"{completed}/{total_run} | Elapsed {elapsed} | ETA {eta}"
+        )
+        self._update_inspector()
+
+    def _current_item(self) -> dict[str, Any] | None:
+        table = self.query_one("#ui-items", DataTable)
+        if table.row_count == 0:
+            return None
+        row = table.cursor_row
+        items = self.controller.state.get("items") or []
+        if row is None or row < 0 or row >= len(items):
+            return items[0] if items else None
+        item = items[row]
+        self.highlight_id = str(item["id"])
+        return item
+
+    def _update_inspector(self) -> None:
+        item = self._current_item()
+        artifacts = self.controller.state.get("artifacts") or {}
+        if not item:
+            self.query_one("#ui-inspect-pane", Static).update("No shot selected")
+            return
+        text = (
+            f"{item.get('id')}  {item.get('status')}  attempt {item.get('attempt') or '-'}\n"
+            f"QA: {item.get('error') or 'none'}\n"
+            f"artifact: {_home_prefix(item.get('artifact'))}\n"
+            f"manifest: {_home_prefix(artifacts.get('manifest'))}"
+        )
+        self.query_one("#ui-inspect-pane", Static).update(text)
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.row_key is not None:
+            self.highlight_id = str(event.row_key.value)
+            self._update_inspector()
+
+    def action_step_1(self) -> None:
+        self._select("storyboard")
+
+    def action_step_2(self) -> None:
+        self._select("keyframes")
+
+    def action_step_3(self) -> None:
+        self._select("produce")
+
+    def action_step_4(self) -> None:
+        self._select("assemble")
+
+    def _select(self, step: str) -> None:
+        try:
+            self.controller.select_step(step)
+        except ValueError as exc:
+            self.query_one("#ui-message", Static).update(str(exc))
+            return
+        self.marked.clear()
+        self.refresh_view()
+
+    def action_toggle_mark(self) -> None:
+        item = self._current_item()
+        if not item:
+            return
+        item_id = str(item["id"])
+        if item_id in self.marked:
+            self.marked.remove(item_id)
+        else:
+            self.marked.add(item_id)
+        self.refresh_view()
+
+    def action_inspect(self) -> None:
+        item = self._current_item() or {}
+        artifacts = self.controller.state.get("artifacts") or {}
+        text = "\n".join([
+            f"id: {item.get('id')}",
+            f"status: {item.get('status')}",
+            f"error: {item.get('error') or 'none'}",
+            f"artifact: {_home_prefix(item.get('artifact'))}",
+            f"manifest: {_home_prefix(artifacts.get('manifest'))}",
+            f"contact sheet: {_home_prefix(artifacts.get('contact_sheet'))}",
+            f"final: {_home_prefix(artifacts.get('final'))}",
+        ])
+        self.push_screen(InspectModal(text))
+
+    def action_refresh(self) -> None:
+        try:
+            if self.controller.running:
+                self.controller.poll()
+            else:
+                self.controller.refresh()
+        except Exception as exc:  # noqa: BLE001
+            self.query_one("#ui-message", Static).update(str(exc))
+        self.refresh_view()
+
+    def action_start_step(self) -> None:
+        self._launch("start")
+
+    def action_reroll(self) -> None:
+        ids = list(self.marked)
+        if not ids:
+            item = self._current_item()
+            if item:
+                ids = [str(item["id"])]
+        self._launch("reroll", ids)
+
+    def action_contact(self) -> None:
+        self._launch("contact-sheet")
+
+    def _launch(self, action: str, item_ids: list[str] | None = None) -> None:
+        if self.controller.running:
+            self.query_one("#ui-message", Static).update("A command is already running.")
+            return
+        try:
+            self.controller.start(action, item_ids)
+        except (ValueError, OSError) as exc:
+            self.query_one("#ui-message", Static).update(str(exc))
+            return
+        self._last_log_len = 0
+        self.query_one("#ui-log", RichLog).clear()
+        self.refresh_view()
+
+    def action_cycle_quality(self) -> None:
+        if self.controller.running:
+            self.query_one("#ui-message", Static).update("A command is already running.")
+            return
+        order = ["draft", "fast", "final"]
+        current = str(self.controller.state["options"].get("quality") or "draft")
+        nxt = order[(order.index(current) + 1) % len(order)] if current in order else "draft"
+        self.controller.state["options"]["quality"] = nxt
+        self.config["quality"] = nxt
+        self.config["quality_changed"] = True
+        self.controller.config["quality"] = nxt
+        self.controller.config["quality_changed"] = True
+        self.refresh_view()
+
+    def action_toggle_best(self) -> None:
+        if self.controller.running:
+            self.query_one("#ui-message", Static).update("A command is already running.")
+            return
+        options = self.controller.state["options"]
+        options["allow_best_effort"] = not bool(options.get("allow_best_effort"))
+        self.refresh_view()
+
+    def action_toggle_log(self) -> None:
+        self.show_log = not self.show_log
+        self.query_one("#ui-log", RichLog).display = self.show_log
+
+    def action_stop_job(self) -> None:
+        if not self.controller.running:
+            self.query_one("#ui-message", Static).update("No running job to stop.")
+            return
+
+        def _done(confirm: bool | None) -> None:
+            if confirm:
+                self.run_worker(self._cancel_worker, thread=True)
+
+        self.push_screen(ConfirmModal(), _done)
+
+    def _cancel_worker(self) -> None:
+        self.controller.cancel()
+
+    def action_quit_detach(self) -> None:
+        self.controller.detach()
+        self.exit()
+
+
+def run_app(config: dict[str, Any]) -> int:
+    OpsisApp(config).run()
+    return 0
