@@ -72,3 +72,7 @@ Trim each chosen clip to its storyboard duration, scale to the storyboard size, 
 Autodetection picks the supported GPU with the most memory. `--profile`, `--gpu`, `OPSIS_PROFILE`, and `OPSIS_GPU` override that choice. The resolved selection is stored as `profile`, `gpu_index`, `backend`, and `device_env`.
 
 `bc250-16g` unloads Ollama before every render attempt.
+
+## Terminal UI
+
+The planned `opsis tui` is specified in [tui-spec.md](tui-spec.md). It uses the shared `ui-state/1` and `ui-event/1` contracts, also used by Melos, on top of the existing CLI verbs and manifests. Textual is an optional `tui` extra. Future web or desktop UIs use the same read/write boundary.

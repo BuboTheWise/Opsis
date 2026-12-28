@@ -110,6 +110,10 @@ opsis contact-sheet runs/draft
 
 The target can be a renders directory, its `shots/` directory, a keyframes directory, or a single `.mp4` file. Options: `--out`, `--cols 4`, and `--tile-width 416`.
 
+## Terminal UI (specified)
+
+The planned `opsis tui shots.json` dashboard shows the numbered pipeline steps, shot status, progress, ETA, logs, and contact sheet paths in a terminal over SSH or tmux. It launches the existing CLI commands, so agents can continue to use those commands directly. See the [terminal UI specification](docs/tui-spec.md) for the shared state and event contract and the optional `tui` extra.
+
 ## Hardware profiles
 
 On GPU profiles the `.venv` is built with Python 3.11 (preferred) or 3.12, never 3.13 or newer, because PyTorch CUDA/ROCm wheels and WanGP's `taichi` dependency have no wheels for those versions. The installer looks for `python3.11`, then `python3.12`, then `uv` (which can download a standalone CPython 3.11), and installs `uv` itself if none of those exist. A `.venv` left over from Python 3.13+ is removed and recreated automatically. Set `OPSIS_PYTHON` to force a specific interpreter. If PyTorch or the WanGP requirements fail to install, `bootstrap.sh` exits non-zero and does not print `Ready.`
