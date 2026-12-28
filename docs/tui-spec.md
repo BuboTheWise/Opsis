@@ -398,7 +398,7 @@ The TUI works over SSH, in Alacritty, and inside tmux. It requires no browser, X
 | Step 1 ... [passed] -> Step 2 ... [running] -> Step 3 ... [queued]             |
 +---------------------------------------------+---------------------------------+
 | Work items                                  | Overall progress                |
-| ID | Section | Status | Duration | Attempt/Seed | Elapsed | ETA               |
+| ID | Section | Status | Exp/Meas | Render | Attempt | QA               |
 |                                             | Live log                        |
 +---------------------------------------------+---------------------------------+
 | Message line                                                                  |
@@ -411,7 +411,7 @@ Widgets and ids:
 - `Static#ui-header`: application, project name, hardware profile, and current options.
 - `Static#ui-steps`: numbered steps joined by ` -> `, each with a text status badge. Mark the active step with surrounding `>` and `<`, for example `>Step 3 Video production + contact sheet [running]<`.
 - `Horizontal#ui-body`: contains `DataTable#ui-items` (width 3 fractions) and `Vertical#ui-side` (width 2 fractions).
-- `DataTable#ui-items`: cursor type `row`, columns `ID`, `Section`, `Status`, `Duration`, `Attempt / Seed`. Format duration as `6.5s` or `-`; format attempt and seed as `1 / 1000`, using `-` for null values. Prefix marked rows' ids with `*`.
+- `DataTable#ui-items`: cursor type `row`, columns `ID`, `Section`, `Status`, `Exp/Meas`, `Render`, `Attempt`, `QA`. Format **Exp/Meas** as expected clip duration versus measured clip duration (`6.94s / 6.94s`, or `6.94s / --` before a clip exists) and mark a mismatch with `!`. Format **Render** as per-shot wall-clock time including retries (`11m 14s` when finished, live elapsed while running, `--` while queued, `reused` when reused). Format attempt and seed as `1 / 1000`, using `-` for null values. Prefix marked rows' ids with `*`. Keep a retrying shot's previous QA reason in **QA**.
 - `ProgressBar#ui-progress`: overall progress for the current run. If no run has occurred, show completed items out of all items.
 - `Static#ui-timing`: `<completed>/<total> | Elapsed <time> | ETA <time>`. Show unknown ETA as `--`.
 - `RichLog#ui-log`: scrollable, wrapped, `max_lines=1000`, `markup=False`, `highlight=False`.

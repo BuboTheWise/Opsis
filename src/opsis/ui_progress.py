@@ -5,6 +5,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from opsis.progress import format_duration
+
+CLIP_TOLERANCE_S = 0.45
+
 STEP_RE = re.compile(
     r"\[(?P<step>\d+)\s*/\s*(?P<steps>\d+)\]"
     r"(?:\s*Sliding Window\s*(?P<window>\d+)\s*/\s*(?P<windows>\d+))?"
@@ -108,6 +112,79 @@ def health_counts(state: dict[str, Any], *, max_attempts: int = 3) -> dict[str, 
     return counts
 
 
+def _fmt_clip_seconds(value: Any) -> str:
+    if value is None:
+        return "--"
+    try:
+        return f"{float(value):.2f}s"
+    except (TypeError, ValueError):
+        return "--"
+
+
+def clip_duration_mismatch(item: dict[str, Any], *, tolerance_s: float = CLIP_TOLERANCE_S) -> bool:
+    expected = item.get("expected_duration_s")
+    if expected is None:
+        expected = item.get("duration_s")
+    measured = item.get("measured_duration_s")
+    if expected is None or measured is None:
+        return False
+    try:
+        return abs(float(measured) - float(expected)) > float(tolerance_s)
+    except (TypeError, ValueError):
+        return False
+
+
+def format_clip_column(item: dict[str, Any]) -> str:
+    if item.get("stage") == "keyframes":
+        return "--"
+    expected = item.get("expected_duration_s")
+    if expected is None:
+        expected = item.get("duration_s")
+    text = f"{_fmt_clip_seconds(expected)} / {_fmt_clip_seconds(item.get('measured_duration_s'))}"
+    if clip_duration_mismatch(item):
+        text += " !"
+    return text
+
+
+def live_render_seconds(item: dict[str, Any], run: dict[str, Any] | None = None) -> float | None:
+    render_s = item.get("render_s")
+    if item.get("status") != "running":
+        try:
+            return None if render_s is None else float(render_s)
+        except (TypeError, ValueError):
+            return None
+    started = item.get("render_started_elapsed_s")
+    elapsed_now = None if not run else run.get("elapsed_s")
+    live = None
+    if started is not None and elapsed_now is not None:
+        try:
+            live = max(0.0, float(elapsed_now) - float(started))
+        except (TypeError, ValueError):
+            live = None
+    recorded = None
+    try:
+        recorded = None if render_s is None else float(render_s)
+    except (TypeError, ValueError):
+        recorded = None
+    if live is None:
+        return recorded
+    if recorded is None:
+        return live
+    return max(live, recorded)
+
+
+def format_render_column(item: dict[str, Any], run: dict[str, Any] | None = None) -> str:
+    status = item.get("status")
+    if status == "reused":
+        return "reused"
+    if status == "queued":
+        return "--"
+    seconds = live_render_seconds(item, run)
+    if seconds is None:
+        return "--" if status != "running" else "0s"
+    return format_duration(seconds)
+
+
 def anomaly_alerts(state: dict[str, Any], *, max_attempts: int = 3) -> list[str]:
     alerts: list[str] = []
     items = list(state.get("items") or [])
@@ -127,10 +204,24 @@ def anomaly_alerts(state: dict[str, Any], *, max_attempts: int = 3) -> list[str]
         if item.get("status") == "running" and isinstance(item.get("attempt"), int) and int(item["attempt"]) > 1
     ]
     if retrying:
-        labels = ", ".join(
-            f"{item['id']} attempt {item['attempt']}/{max_attempts}" for item in retrying
+        labels = []
+        for item in retrying:
+            label = f"{item['id']} (attempt {item['attempt']}/{max_attempts})"
+            reason = " ".join(str(item.get("error") or "").split())
+            if reason:
+                label += f" — {reason}"
+            labels.append(label)
+        systemic = (
+            len(retrying) >= 2
+            or bool(failed)
+            or any(int(item["attempt"]) >= 3 for item in retrying)
         )
-        alerts.append(f"Retrying {labels}. Repeated QA failures usually mean a systemic problem.")
+        if systemic:
+            alerts.append(
+                "Retrying " + ", ".join(labels) + ". Repeated QA failures usually mean a systemic problem."
+            )
+        else:
+            alerts.append("Retrying " + labels[0])
     consecutive = 1
     last_code = None
     worst = 1

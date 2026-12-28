@@ -70,6 +70,55 @@ def test_passed_failed_reused_missing_clips(tmp_path: Path) -> None:
     assert state["steps"][2]["status"] == "failed"
 
 
+def test_manifest_exposes_measured_duration_and_render_time(tmp_path: Path) -> None:
+    path = _board(tmp_path)
+    renders = tmp_path / "renders"
+    shots = renders / "shots"
+    shots.mkdir(parents=True)
+    (shots / "shot-001-a2.mp4").write_bytes(b"clip")
+    (shots / "shot-002-a1.mp4").write_bytes(b"clip")
+    manifest = {
+        "schema": "opsis-manifest/1",
+        "status": "failed",
+        "backend": "mock",
+        "quality": "draft",
+        "attempts": [
+            {
+                "shot_id": "shot-001", "attempt": 1, "seed": 1, "status": "failed",
+                "output": "shots/shot-001-a1.mp4", "wall_s": 40.0,
+                "qa_probe": {"duration_s": 1.2}, "qa_expected": {"duration_s": 2.0},
+                "failure_codes": ["DURATION_MISMATCH"],
+            },
+            {
+                "shot_id": "shot-001", "attempt": 2, "seed": 2, "status": "passed",
+                "output": "shots/shot-001-a2.mp4", "wall_s": 50.5,
+                "qa_probe": {"duration_s": 2.01}, "qa_expected": {"duration_s": 2.0},
+                "failure_codes": [],
+            },
+            {
+                "shot_id": "shot-002", "attempt": 1, "seed": 9, "status": "failed",
+                "output": "shots/shot-002-a1.mp4", "wall_s": 12.0,
+                "qa_probe": {"duration_s": 1.1}, "qa_expected": {"duration_s": 2.0},
+                "failure_codes": ["DURATION_MISMATCH"],
+                "failure_details": ["DURATION_MISMATCH (got 1.10s, expected 2.00s)"],
+            },
+        ],
+        "selected_clips": {
+            "shot-001": {"status": "passed", "output": "shots/shot-001-a2.mp4"},
+            "shot-002": {"status": "failed", "output": "shots/shot-002-a1.mp4"},
+        },
+        "failed_shots": ["shot-002"],
+    }
+    (renders / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    state = load_state(path, renders)
+    by_id = {item["id"]: item for item in state["items"]}
+    assert by_id["shot-001"]["expected_duration_s"] == 2.0
+    assert by_id["shot-001"]["measured_duration_s"] == 2.01
+    assert by_id["shot-001"]["render_s"] == 90.5
+    assert by_id["shot-002"]["measured_duration_s"] == 1.1
+    assert by_id["shot-002"]["render_s"] == 12.0
+
+
 def test_keyframe_records_and_job_input(tmp_path: Path) -> None:
     path = _board(tmp_path)
     kf = tmp_path / "keyframes"

@@ -72,7 +72,17 @@ class BatchProgress:
     def begin(self, sid: object) -> None:
         self.shot_starts[str(sid)] = self.clock()
 
-    def start(self, sid: object, attempt: int, backend: str, model: object = None, seed: int | None = None) -> None:
+    def start(
+        self,
+        sid: object,
+        attempt: int,
+        backend: str,
+        model: object = None,
+        seed: int | None = None,
+        error: str | None = None,
+        expected_duration_s: float | None = None,
+        measured_duration_s: float | None = None,
+    ) -> None:
         details = f"attempt {attempt}, {backend}"
         if model:
             details += f", model {model}" if self.kind == "keyframe" else f", {model}"
@@ -86,6 +96,9 @@ class BatchProgress:
                 stage="keyframes" if self.kind == "keyframe" else "produce",
                 attempt=int(attempt),
                 seed=None if seed is None else int(seed),
+                error=error,
+                expected_duration_s=expected_duration_s,
+                measured_duration_s=measured_duration_s,
             )
         except Exception:  # noqa: BLE001 - progress events must never break a render
             pass
@@ -108,6 +121,8 @@ class BatchProgress:
         artifact: str | None = None,
         attempt: int | None = None,
         seed: int | None = None,
+        expected_duration_s: float | None = None,
+        measured_duration_s: float | None = None,
     ) -> None:
         key = str(sid)
         now = self.clock()
@@ -153,6 +168,8 @@ class BatchProgress:
                 seed=seed,
                 artifact=artifact,
                 error=mapped_error,
+                expected_duration_s=expected_duration_s,
+                measured_duration_s=measured_duration_s,
             )
         except Exception:  # noqa: BLE001
             pass

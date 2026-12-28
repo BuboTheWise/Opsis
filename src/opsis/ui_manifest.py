@@ -158,6 +158,58 @@ def _latest_attempt(attempts: list[Any], shot_id: str) -> dict[str, Any] | None:
     return max(matched, key=lambda a: int(a.get("attempt") or 0))
 
 
+def _as_float(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _clip_durations(latest: dict[str, Any] | None, storyboard_s: Any) -> tuple[float | None, float | None]:
+    expected = _as_float(storyboard_s)
+    measured = None
+    if isinstance(latest, dict):
+        qa_expected = latest.get("qa_expected")
+        if isinstance(qa_expected, dict) and qa_expected.get("duration_s") is not None:
+            expected = _as_float(qa_expected.get("duration_s")) or expected
+        probe = latest.get("qa_probe")
+        if isinstance(probe, dict):
+            measured = _as_float(probe.get("duration_s"))
+    return expected, measured
+
+
+def _shot_render_s(
+    attempts: list[Any],
+    shot_id: str,
+    metrics: dict[str, Any] | None,
+) -> float | None:
+    total = 0.0
+    found = False
+    for attempt in attempts:
+        if not isinstance(attempt, dict) or str(attempt.get("shot_id")) != shot_id:
+            continue
+        wall = _as_float(attempt.get("wall_s"))
+        if wall is None:
+            continue
+        total += wall
+        found = True
+    if found:
+        return round(total, 3)
+    shots = (metrics or {}).get("shots") if isinstance(metrics, dict) else None
+    if isinstance(shots, list):
+        for entry in shots:
+            if not isinstance(entry, dict) or str(entry.get("shot_id")) != shot_id:
+                continue
+            wall = _as_float(entry.get("wall_s"))
+            if wall is None:
+                continue
+            total += wall
+            found = True
+    return round(total, 3) if found else None
+
+
 def load_state(
     input_path: str | Path,
     out_dir: str | Path | None = None,
@@ -186,6 +238,7 @@ def load_state(
             section=str(shot.get("mode") or "i2v"),
             stage="keyframes" if view_keyframes else "produce",
             duration_s=shot.get("duration_s"),
+            expected_duration_s=shot.get("duration_s"),
             seed=shot.get("seed"),
         )
         if view_keyframes:
@@ -243,11 +296,20 @@ def load_state(
                 item["error"] = ", ".join(str(c) for c in details) if details else "render failed"
             artifact = _resolve_against(output, render_manifest_path.parent) if output else None
             item["artifact"] = _abs(artifact) if artifact is not None else None
+            expected_s, measured_s = _clip_durations(latest, shot.get("duration_s"))
+            item["expected_duration_s"] = expected_s
+            item["measured_duration_s"] = measured_s
+            item["render_s"] = _shot_render_s(
+                attempts,
+                sid,
+                (render_manifest or {}).get("metrics") if isinstance(render_manifest, dict) else None,
+            )
         if item["status"] in {"passed", "reused"}:
             artifact_path = Path(item["artifact"]) if item.get("artifact") else None
             if artifact_path is None or not artifact_path.is_file():
                 item["status"] = "queued"
                 item["artifact"] = None
+                item["measured_duration_s"] = None
                 warnings.append(f"{sid} artifact is missing on disk")
         items.append(item)
 

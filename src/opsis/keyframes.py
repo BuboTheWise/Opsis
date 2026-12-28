@@ -624,6 +624,7 @@ def generate_keyframes(
                         sid, attempt, name,
                         settings["model_type"] if name == "wangp-cli" else None,
                         seed=seed,
+                        error=error if attempt > 1 and error else None,
                     )
                     try:
                         with tempfile.TemporaryDirectory(prefix=".keyframe-", dir=str(out)) as tmp:

@@ -11,10 +11,20 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import DataTable, Footer, ProgressBar, RichLog, Static
 
+from rich.text import Text
+
 from opsis.progress import format_duration, format_eta
 from opsis.ui_controller import Controller
 from opsis.ui_gpu import format_gpu_vitals, read_gpu_vitals
-from opsis.ui_progress import anomaly_alerts, format_inner_progress, health_counts, parse_renderer_progress
+from opsis.ui_progress import (
+    anomaly_alerts,
+    clip_duration_mismatch,
+    format_clip_column,
+    format_inner_progress,
+    format_render_column,
+    health_counts,
+    parse_renderer_progress,
+)
 
 IDLE_HINT = "Idle — press s to start/resume this step, 1-4 to switch steps, ? for help"
 
@@ -32,7 +42,7 @@ Keys
   x          Stop the job (asks y/n)
   Space      Mark or unmark the highlighted shot
   r          Re-roll marked shots (or the highlighted shot)
-  Enter / i  Inspect shot QA and file paths
+  Enter / i  Inspect clip timing, QA, and file paths
   v          Cycle quality draft / fast / final
   b          Toggle best-effort
   c          Rebuild the contact sheet
@@ -116,7 +126,7 @@ class OpsisApp(App[None]):
     #ui-items { width: 3fr; }
     #ui-side { width: 2fr; }
     #ui-log { height: 1fr; }
-    #ui-inspect-pane { height: 8; }
+    #ui-inspect-pane { height: 9; }
     HelpModal { align: center middle; }
     #ui-help {
         width: 72;
@@ -179,7 +189,13 @@ class OpsisApp(App[None]):
 
     def on_mount(self) -> None:
         table = self.query_one("#ui-items", DataTable)
-        table.add_columns("ID", "Section", "Status", "Duration", "Attempt / Seed", "QA")
+        table.add_column("ID", width=12)
+        table.add_column("Section", width=8)
+        table.add_column("Status", width=8)
+        table.add_column("Exp/Meas", width=17)
+        table.add_column("Render", width=10)
+        table.add_column("Attempt", width=11)
+        table.add_column("QA")
         self._install_signals()
         self.refresh_view()
         self.set_interval(0.25, self._tick)
@@ -290,7 +306,9 @@ class OpsisApp(App[None]):
         for item in state.get("items") or []:
             item_id = str(item["id"])
             shown = f"*{item_id}" if item_id in self.marked else item_id
-            duration = "-" if item.get("duration_s") is None else f"{item['duration_s']}s"
+            clip = format_clip_column(item)
+            clip_cell: str | Text = Text(clip, style="bold yellow") if clip_duration_mismatch(item) else clip
+            render = format_render_column(item, run)
             attempt = "-" if item.get("attempt") is None else str(item.get("attempt"))
             seed = "-" if item.get("seed") is None else str(item.get("seed"))
             qa = _plain(item.get("error") or "")
@@ -298,7 +316,8 @@ class OpsisApp(App[None]):
                 shown,
                 _plain(item.get("section")),
                 _plain(item.get("status")),
-                duration,
+                clip_cell,
+                render,
                 f"{attempt} / {seed}",
                 qa,
                 key=item_id,
@@ -350,8 +369,10 @@ class OpsisApp(App[None]):
         if not item:
             self.query_one("#ui-inspect-pane", Static).update("No shot selected")
             return
+        run = self.controller.state.get("run") or {}
         text = (
             f"{item.get('id')}  {item.get('status')}  attempt {item.get('attempt') or '-'}\n"
+            f"Clip: {format_clip_column(item)}   Render: {format_render_column(item, run)}\n"
             f"QA: {item.get('error') or 'none'}\n"
             f"artifact: {_home_prefix(item.get('artifact'))}\n"
             f"manifest: {_home_prefix(artifacts.get('manifest'))}"
@@ -399,9 +420,12 @@ class OpsisApp(App[None]):
     def action_inspect(self) -> None:
         item = self._current_item() or {}
         artifacts = self.controller.state.get("artifacts") or {}
+        run = self.controller.state.get("run") or {}
         text = "\n".join([
             f"id: {item.get('id')}",
             f"status: {item.get('status')}",
+            f"clip: {format_clip_column(item)}",
+            f"render: {format_render_column(item, run)}",
             f"error: {item.get('error') or 'none'}",
             f"artifact: {_home_prefix(item.get('artifact'))}",
             f"manifest: {_home_prefix(artifacts.get('manifest'))}",

@@ -855,6 +855,8 @@ class _QueueProgress(BatchProgress):
         artifact: str | None = None,
         attempt: int | None = None,
         seed: int | None = None,
+        expected_duration_s: float | None = None,
+        measured_duration_s: float | None = None,
     ) -> None:
         pass
 

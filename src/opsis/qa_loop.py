@@ -465,12 +465,27 @@ def produce(
 
         emit_targets(list(render_ids))
         for sid, (clip, clip_status) in reused.items():
+            previous_attempt = None
+            for record in reversed(list((previous or {}).get("attempts") or [])):
+                if isinstance(record, dict) and str(record.get("shot_id")) == sid:
+                    previous_attempt = record
+                    break
+            probe = (previous_attempt or {}).get("qa_probe") if previous_attempt else None
+            expected = (previous_attempt or {}).get("qa_expected") if previous_attempt else None
             emit_item(
                 sid,
                 "reused" if clip_status == "passed" else "failed",
                 stage="produce",
                 artifact=str(clip),
                 error=None if clip_status == "passed" else "render failed",
+                expected_duration_s=(
+                    None if not isinstance(expected, dict) or expected.get("duration_s") is None
+                    else float(expected["duration_s"])
+                ),
+                measured_duration_s=(
+                    None if not isinstance(probe, dict) or probe.get("duration_s") is None
+                    else float(probe["duration_s"])
+                ),
             )
     except Exception:  # noqa: BLE001
         pass
@@ -483,6 +498,8 @@ def produce(
             progress.begin(progress_id)
             progress_attempted = False
             last_error = "no render attempts were made"
+            last_expected = None if original.get("duration_s") is None else float(original["duration_s"])
+            last_measured = None
             shot = copy.deepcopy(original)
             passed_path: Path | None = None
             best_path: Path | None = None
@@ -516,6 +533,9 @@ def produce(
                     str(getattr(engine, "name", None) or backend_name),
                     required_model(shot),
                     seed=int(shot.get("seed") or 0),
+                    error=last_error if local_attempt > 1 else None,
+                    expected_duration_s=last_expected,
+                    measured_duration_s=last_measured if local_attempt > 1 else None,
                 )
                 try:
                     rendered = engine.render_shot(shot, clip, attempt, board)
@@ -553,6 +573,12 @@ def produce(
                         # assembly converts to the storyboard size and fps later.
                         expectations = wangp_qa_expectations(shot, board, quality)
                     qa = evaluate_shot(clip, shot=shot, **expectations)
+                probe = qa.get("probe") if isinstance(qa.get("probe"), dict) else {}
+                expected = qa.get("expected") if isinstance(qa.get("expected"), dict) else {}
+                if expected.get("duration_s") is not None:
+                    last_expected = float(expected["duration_s"])
+                if probe.get("duration_s") is not None:
+                    last_measured = float(probe["duration_s"])
                 record = {
                     "shot_id": shot["id"],
                     "attempt": attempt,
@@ -568,6 +594,7 @@ def produce(
                     "output": safe_relpath(clip, out) if clip.exists() else None,
                     "sha256": sha256_file(clip) if clip.exists() else None,
                     "backend_detail": rendered.detail,
+                    "wall_s": round(time.time() - attempt_started, 1),
                 }
                 attempts.append(record)
                 if not qa.get("ok"):
@@ -644,6 +671,8 @@ def produce(
                 None if passed_path is not None else last_error,
                 rendered=progress_attempted,
                 artifact=str(passed_path or best_path) if (passed_path or best_path) else None,
+                expected_duration_s=last_expected,
+                measured_duration_s=last_measured,
             )
 
     order = {str(shot["id"]): i for i, shot in enumerate(board["shots"])}

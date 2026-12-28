@@ -99,6 +99,48 @@ def test_anomaly_banner_and_failure_detail(tmp_path: Path) -> None:
     asyncio.run(run())
 
 
+def test_timing_columns_and_retry_qa(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+
+    async def run() -> None:
+        app = OpsisApp(config)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            table = app.query_one("#ui-items")
+            labels = [str(col.label) for col in table.columns.values()]
+            assert labels[:6] == ["ID", "Section", "Status", "Exp/Meas", "Render", "Attempt"]
+            items = app.controller.state["items"]
+            items[0]["status"] = "passed"
+            items[0]["expected_duration_s"] = 2.0
+            items[0]["measured_duration_s"] = 2.0
+            items[0]["render_s"] = 75
+            items[1]["status"] = "running"
+            items[1]["attempt"] = 2
+            items[1]["error"] = "FROZEN_CLIP"
+            items[1]["expected_duration_s"] = 2.0
+            items[1]["measured_duration_s"] = 2.0
+            items[1]["render_s"] = 20
+            items[1]["render_started_elapsed_s"] = 0
+            app.controller.state["run"]["elapsed_s"] = 80
+            app.highlight_id = "shot-002"
+            app.refresh_view()
+            row = table.get_row("shot-001")
+            assert "2.00s / 2.00s" in str(row[3])
+            assert "1m 15s" in str(row[4])
+            retry_row = table.get_row("shot-002")
+            assert "FROZEN_CLIP" in str(retry_row[6])
+            inspector = str(app.query_one("#ui-inspect-pane").render())
+            assert "FROZEN_CLIP" in inspector
+            assert "Clip:" in inspector
+            alert = str(app.query_one("#ui-alert").render())
+            assert "Retrying shot-002 (attempt 2/3)" in alert
+            assert "FROZEN_CLIP" in alert
+            assert "systemic problem" not in alert
+            await pilot.press("q")
+
+    asyncio.run(run())
+
+
 def _widget_text(widget) -> str:
     rendered = widget.render()
     plain = getattr(rendered, "plain", None)

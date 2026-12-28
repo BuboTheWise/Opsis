@@ -94,6 +94,41 @@ def test_apply_start_item_finish_and_cancel() -> None:
     assert state["run"]["completed"] == 1
 
 
+def test_retry_keeps_previous_qa_error() -> None:
+    state = _state()
+    apply_event(state, {
+        "schema": "ui-event/1", "app": "opsis", "run_id": "abc", "seq": 1, "type": "run_started",
+        "step": "produce", "elapsed_s": 0, "eta_s": None, "item_ids": ["shot-001"], "item": None,
+        "exit_code": None, "cancelled": False, "message": None,
+    })
+    apply_event(state, {
+        "schema": "ui-event/1", "app": "opsis", "run_id": "abc", "seq": 2, "type": "item",
+        "step": "produce", "elapsed_s": 1, "eta_s": None, "item_ids": [],
+        "item": {"id": "shot-001", "status": "running", "stage": "produce", "attempt": 1, "seed": 1000, "artifact": None, "error": None},
+        "exit_code": None, "cancelled": False, "message": None,
+    })
+    apply_event(state, {
+        "schema": "ui-event/1", "app": "opsis", "run_id": "abc", "seq": 3, "type": "item",
+        "step": "produce", "elapsed_s": 40, "eta_s": None, "item_ids": [],
+        "item": {
+            "id": "shot-001", "status": "running", "stage": "produce", "attempt": 2, "seed": 1001,
+            "artifact": None, "error": "FROZEN_CLIP", "measured_duration_s": 6.5, "render_s": 40,
+        },
+        "exit_code": None, "cancelled": False, "message": None,
+    })
+    assert state["items"][0]["status"] == "running"
+    assert state["items"][0]["attempt"] == 2
+    assert state["items"][0]["error"] == "FROZEN_CLIP"
+    apply_event(state, {
+        "schema": "ui-event/1", "app": "opsis", "run_id": "abc", "seq": 4, "type": "item",
+        "step": "produce", "elapsed_s": 41, "eta_s": None, "item_ids": [],
+        "item": {"id": "shot-001", "status": "running", "stage": "produce", "attempt": 2, "seed": 1001, "artifact": None, "error": None},
+        "exit_code": None, "cancelled": False, "message": None,
+    })
+    assert state["items"][0]["error"] == "FROZEN_CLIP"
+    assert state["items"][0]["render_started_elapsed_s"] == 1
+
+
 def test_eta_uses_last_five_and_skips_reused(tmp_path: Path) -> None:
     path = tmp_path / "events.jsonl"
     clock = {"t": 0.0}
@@ -115,3 +150,15 @@ def test_eta_uses_last_five_and_skips_reused(tmp_path: Path) -> None:
         event = writer.emit("item", item={"id": item_id, "status": "failed", "stage": "produce"})
     # last five completed durations: a=10, c=10, d=10, e=10, f=10; remaining targeted not done: g
     assert event["eta_s"] == 10
+    clock["t"] = 40
+    retry = writer.emit("item", item={"id": "g", "status": "running", "stage": "produce", "attempt": 1})
+    assert retry["item"]["render_s"] == 0
+    clock["t"] = 55
+    retrying = writer.emit(
+        "item",
+        item={"id": "g", "status": "running", "stage": "produce", "attempt": 2, "error": "FROZEN_CLIP"},
+    )
+    assert retrying["item"]["render_s"] == 15
+    clock["t"] = 70
+    finished = writer.emit("item", item={"id": "g", "status": "passed", "stage": "produce"})
+    assert finished["item"]["render_s"] == 30

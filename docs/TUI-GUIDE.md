@@ -134,10 +134,10 @@ Passed 12  Failed 1  Retrying 1  Active 1  Pending 30  Skipped 2  33%  Elapsed 1
 The yellow line under the health counts is the anomaly alert. It appears when:
 
 - One or more shots failed QA. Inspect those shots before spending more GPU time.
-- A shot is retrying (`attempt 2/3` and so on). Repeated QA failures usually mean a setup problem, not bad luck.
-- Two or more shots in a row failed with the **same** QA code, for example `RESOLUTION_MISMATCH`. Retries will likely fail the same way.
+- A shot is retrying. A single first retry after clean passes stays calm, for example `Retrying shot-009 (attempt 2/3) — RESOLUTION_MISMATCH (...)`, and keeps the last QA reason visible.
+- The retry looks systemic: two or more shots retrying at once, a shot on attempt 3, a retry while other shots have already failed, or two or more shots in a row failing with the **same** QA code such as `RESOLUTION_MISMATCH`. Those banners say retries will likely fail the same way.
 
-**When to stop:** if the banner says consecutive shots failed with the same code, press `x`, then `y`. Do not let the batch burn more GPU hours. Highlight a failed shot and press `Enter` or `i` to read the exact QA numbers, fix the cause (wrong size, missing keyframe, frozen clip, and so on), then start again.
+**When to stop:** if the banner says consecutive shots failed with the same code, or that retries look systemic, press `x`, then `y`. Do not let the batch burn more GPU hours. Highlight a failed shot and press `Enter` or `i` to read the exact QA numbers, fix the cause (wrong size, missing keyframe, frozen clip, and so on), then start again.
 
 A single failed shot that later retries and passes is normal. A repeating identical failure is not.
 
@@ -168,9 +168,31 @@ GPU 98%  VRAM 22100/24576 MB  71C
 
 That is utilization, memory used / total, and temperature. An empty line means the dashboard could not read GPU stats on this machine. High VRAM during a render is expected. If utilization stays near 0% for a long time while a worker is alive, check the raw log with `l`.
 
+### Shot table columns
+
+The Produce table is meant to be read at a glance on a laptop terminal:
+
+| Column | Meaning |
+|---|---|
+| **ID** | Shot id. A `*` prefix means the shot is marked for re-roll. |
+| **Section** | Shot mode, such as `i2v` or `t2v`. |
+| **Status** | `queued`, `running`, `passed`, `failed`, or `reused`. |
+| **Exp/Meas** | Expected clip length versus measured clip length, for example `6.94s / 6.94s`. Before a clip exists, the measured side is `--` (`6.94s / --`). Expected is the duration this render asked for: the storyboard length, or the WanGP frame-plan length when that differs (draft can cap a long shot). Measured comes from QA/`ffprobe` metadata already stored on the attempt, so refreshing the table does not re-probe every clip. A trailing `!` and yellow text mean measured differs from expected by more than the QA tolerance (0.45s). |
+| **Render** | Wall-clock time spent rendering that shot, including every retry. `--` while queued, a live elapsed value such as `4m 12s` while the shot is running, `11m 14s` once it finishes, and `reused` when Produce reused an existing passing clip. |
+| **Attempt** | Attempt number and seed, for example `2 / 1000`. |
+| **QA** | Last QA failure, including while a retry is running. A retry does not blank this cell. |
+
+On the Keyframes step, **Exp/Meas** is `--` because stills have no clip duration. **Render** still shows how long that keyframe took.
+
+### ETA and retries
+
+The health line and the timing pane show run **Elapsed** and **ETA**. ETA stays `--` until at least one shot has finished rendering in this run. After that, Opsis averages the last five finished shot durations and multiplies by the shots still remaining.
+
+Each shot's duration for that average starts when the shot first begins rendering and stops when it finally passes or fails. Retry attempts are included in that one duration, so a shot that fails QA and renders again makes ETA longer instead of looking like two separate cheap shots. Reused clips are skipped and do not pull the average down.
+
 ### Inspect a failed shot
 
-Move to the shot and press `Enter` or `i`. The inspect panel shows the shot id, status, QA text, and file paths. The same QA text also appears in the shot table's **QA** column and in the small inspector under the progress bar.
+Move to the shot and press `Enter` or `i`. The inspect panel shows the shot id, status, expected versus measured clip length, render time, QA text, and file paths. The same QA text also appears in the shot table's **QA** column and in the small inspector under the progress bar.
 
 QA text includes the measured numbers when Opsis has them, for example:
 

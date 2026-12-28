@@ -55,12 +55,16 @@ def make_item(
     stage: str = "produce",
     status: str = "queued",
     duration_s: float | None = None,
+    expected_duration_s: float | None = None,
+    measured_duration_s: float | None = None,
+    render_s: float | None = None,
     attempt: int | None = None,
     seed: int | None = None,
     artifact: str | None = None,
     error: str | None = None,
 ) -> dict[str, Any]:
     item_id = str(id)
+    expected = duration_s if expected_duration_s is None else expected_duration_s
     return {
         "id": item_id,
         "label": item_id if label is None else str(label),
@@ -68,6 +72,10 @@ def make_item(
         "stage": stage,
         "status": status,
         "duration_s": duration_s,
+        "expected_duration_s": expected,
+        "measured_duration_s": measured_duration_s,
+        "render_s": render_s,
+        "render_started_elapsed_s": None,
         "attempt": attempt,
         "seed": seed,
         "artifact": artifact,
@@ -151,6 +159,28 @@ def _item_map(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {str(item["id"]): item for item in state.get("items") or []}
 
 
+def _apply_item_timing(item: dict[str, Any], payload: dict[str, Any], event: dict[str, Any]) -> None:
+    if payload.get("expected_duration_s") is not None:
+        item["expected_duration_s"] = payload.get("expected_duration_s")
+    if payload.get("measured_duration_s") is not None:
+        item["measured_duration_s"] = payload.get("measured_duration_s")
+    if payload.get("render_s") is not None:
+        item["render_s"] = payload.get("render_s")
+    status = payload.get("status")
+    if status == "running":
+        if item.get("render_started_elapsed_s") is None:
+            started = event.get("elapsed_s")
+            render_s = payload.get("render_s")
+            if started is not None and render_s is not None:
+                item["render_started_elapsed_s"] = max(0.0, float(started) - float(render_s))
+            elif started is not None:
+                item["render_started_elapsed_s"] = float(started)
+    elif status in {"passed", "failed", "reused", "queued"}:
+        item["render_started_elapsed_s"] = None
+        if status == "reused":
+            item["render_s"] = None
+
+
 def _recount(state: dict[str, Any]) -> None:
     run = state["run"]
     ids = [str(x) for x in run.get("item_ids") or []]
@@ -193,6 +223,10 @@ def apply_event(state: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
             for item_id in item_ids:
                 if item_id in items:
                     items[item_id]["status"] = "queued"
+                    items[item_id]["error"] = None
+                    items[item_id]["render_s"] = None
+                    items[item_id]["render_started_elapsed_s"] = None
+                    items[item_id]["measured_duration_s"] = None
         run["status"] = "running"
     elif event_type == "item":
         payload = event.get("item") or {}
@@ -201,28 +235,43 @@ def apply_event(state: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
             return state
         items = _item_map(state)
         if item_id not in items:
-            state["items"].append(
-                make_item(
-                    item_id,
-                    stage=str(payload.get("stage") or "produce"),
-                    status=str(payload.get("status") or "queued"),
-                    attempt=payload.get("attempt"),
-                    seed=payload.get("seed"),
-                    artifact=payload.get("artifact"),
-                    error=payload.get("error"),
-                )
+            created = make_item(
+                item_id,
+                stage=str(payload.get("stage") or "produce"),
+                status=str(payload.get("status") or "queued"),
+                attempt=payload.get("attempt"),
+                seed=payload.get("seed"),
+                artifact=payload.get("artifact"),
+                error=payload.get("error"),
+                expected_duration_s=payload.get("expected_duration_s"),
+                measured_duration_s=payload.get("measured_duration_s"),
+                render_s=payload.get("render_s"),
             )
+            state["items"].append(created)
+            items[item_id] = created
+            item = created
+            _apply_item_timing(item, payload, event)
         else:
             item = items[item_id]
-            item["status"] = payload.get("status")
+            incoming_status = payload.get("status")
+            incoming_error = payload.get("error")
+            incoming_attempt = payload.get("attempt")
+            item["status"] = incoming_status
             item["stage"] = payload.get("stage")
-            item["error"] = payload.get("error")
-            if payload.get("attempt") is not None:
-                item["attempt"] = payload.get("attempt")
+            if incoming_status == "running" and incoming_error is None:
+                attempt_n = incoming_attempt if incoming_attempt is not None else item.get("attempt")
+                retrying = isinstance(attempt_n, int) and attempt_n > 1 and bool(item.get("error"))
+                if not retrying:
+                    item["error"] = None
+            else:
+                item["error"] = incoming_error
+            if incoming_attempt is not None:
+                item["attempt"] = incoming_attempt
             if payload.get("seed") is not None:
                 item["seed"] = payload.get("seed")
             if payload.get("artifact") is not None:
                 item["artifact"] = payload.get("artifact")
+            _apply_item_timing(item, payload, event)
     elif event_type == "run_finished":
         run["exit_code"] = event.get("exit_code")
         run["cancelled"] = bool(event.get("cancelled"))
@@ -285,17 +334,27 @@ class EventWriter:
             if type == "run_started" and item_ids:
                 self._targets = [str(x) for x in item_ids]
             if type == "item" and item:
+                item = dict(item)
                 item_id = str(item.get("id") or "")
                 status = item.get("status")
-                if item_id and status == "running" and item_id not in self._item_starts:
-                    self._item_starts[item_id] = now
+                if item_id and status == "running":
+                    if item_id not in self._item_starts:
+                        self._item_starts[item_id] = now
+                    item["render_s"] = round(max(0.0, now - self._item_starts[item_id]), 3)
                 if item_id and status in {"passed", "failed"} and item_id not in self._done:
                     started = self._item_starts.get(item_id, now)
-                    self._durations.append(max(0.0, now - started))
+                    duration = max(0.0, now - started)
+                    self._durations.append(duration)
                     self._durations = self._durations[-5:]
                     self._done.add(item_id)
+                    item["render_s"] = round(duration, 3)
+                elif item_id and status in {"passed", "failed"}:
+                    started = self._item_starts.get(item_id)
+                    if started is not None:
+                        item["render_s"] = round(max(0.0, now - started), 3)
                 if item_id and status == "reused":
                     self._done.add(item_id)
+                    item["render_s"] = None
             eta: float | None
             if type == "run_finished":
                 eta = 0 if exit_code == 0 else None
@@ -419,6 +478,8 @@ def emit_item(
     seed: int | None = None,
     artifact: str | None = None,
     error: str | None = None,
+    expected_duration_s: float | None = None,
+    measured_duration_s: float | None = None,
 ) -> None:
     writer = current_writer()
     if writer is None:
@@ -433,6 +494,8 @@ def emit_item(
             "seed": seed,
             "artifact": artifact,
             "error": error,
+            "expected_duration_s": expected_duration_s,
+            "measured_duration_s": measured_duration_s,
         },
     )
 
