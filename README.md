@@ -16,6 +16,8 @@ It is meant to sit beside [Pithos](https://github.com/BuboTheWise/Pithos), [Kryp
 
 **New here? Start with [How Opsis Works](docs/HOW-IT-WORKS.md)**, a plain-English tour of the seven pipeline stages, with a diagram.
 
+**Using the terminal dashboard?** Read the [TUI user guide](docs/TUI-GUIDE.md): install, first keys to press, health counts, and how to detach without stopping a render.
+
 ## Quickstart
 
 ```bash
@@ -114,15 +116,17 @@ The target can be a renders directory, its `shots/` directory, a keyframes direc
 
 ## Terminal UI
 
+**Start with the [TUI user guide](docs/TUI-GUIDE.md)** if you are sitting at a terminal for the first time. It covers install, the four numbered steps, every key, how to read the health line, and how to leave a render running.
+
 Install the optional extra, then open the health monitor:
 
 ```bash
-python -m pip install -e ".[tui]"
+pip install -e ".[tui]"
 opsis tui shots.json --out-dir renders --backend wangp-cli
 opsis tui shots.json --snapshot
 ```
 
-`opsis tui` shows passed/failed/retrying/active/pending counts, QA failure details, live WanGP denoise progress, and a warning when consecutive shots fail with the same code. `q` detaches and leaves the render running; `x` stops it after confirmation. Reopening the TUI reattaches to a live `.tui-job.json` worker. See the [terminal UI specification](docs/tui-spec.md).
+`opsis tui` shows passed/failed/retrying/active/pending counts, QA failure details, live WanGP denoise progress, and a warning when consecutive shots fail with the same code. Press `?` for the on-screen help. `q` detaches and leaves the render running; `x` stops it after confirmation. Reopening the TUI reattaches to a live `.tui-job.json` worker. The engineering contract is in the [terminal UI specification](docs/tui-spec.md).
 
 ## Hardware profiles
 

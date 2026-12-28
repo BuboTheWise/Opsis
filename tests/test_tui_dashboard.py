@@ -10,7 +10,7 @@ import pytest
 
 pytest.importorskip("textual")
 
-from opsis.tui import OpsisApp
+from opsis.tui import IDLE_HINT, HelpModal, OpsisApp
 from opsis.ui_state import make_item
 
 
@@ -94,6 +94,59 @@ def test_anomaly_banner_and_failure_detail(tmp_path: Path) -> None:
             assert "consecutive" in alert
             inspector = str(app.query_one("#ui-inspect-pane").render())
             assert "832x464" in inspector
+            await pilot.press("q")
+
+    asyncio.run(run())
+
+
+def _widget_text(widget) -> str:
+    rendered = widget.render()
+    plain = getattr(rendered, "plain", None)
+    return str(plain if plain is not None else rendered)
+
+
+def test_idle_hint_appears(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+
+    async def run() -> None:
+        app = OpsisApp(config)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            assert not app.controller.running
+            message = _widget_text(app.query_one("#ui-message"))
+            assert message == IDLE_HINT
+            assert "press s to start/resume" in message
+            assert "? for help" in message
+            await pilot.press("q")
+
+    asyncio.run(run())
+
+
+def test_help_modal_opens_and_closes(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+
+    async def run() -> None:
+        app = OpsisApp(config)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            await pilot.press("?")
+            await pilot.pause()
+            assert isinstance(app.screen, HelpModal)
+            help_text = _widget_text(app.screen.query_one("#ui-help"))
+            assert "Keyframes" in help_text
+            assert "Produce" in help_text
+            assert "Detach safely" in help_text
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not isinstance(app.screen, HelpModal)
+            await pilot.press("?")
+            await pilot.pause()
+            assert isinstance(app.screen, HelpModal)
+            await pilot.press("?")
+            await pilot.pause()
+            assert not isinstance(app.screen, HelpModal)
+            message = _widget_text(app.query_one("#ui-message"))
+            assert message == IDLE_HINT
             await pilot.press("q")
 
     asyncio.run(run())

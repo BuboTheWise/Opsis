@@ -2,6 +2,8 @@
 
 Use this runbook to turn an existing storyboard into a reviewed video. Commands are in **fish** syntax and run from the directory containing `shots.json`. If `opsis` is not on `PATH`, replace it with the full path to the installed executable, for example `/home/<user>/Desktop/Opsis/.venv/bin/opsis`.
 
+**Prefer a keyboard dashboard?** Follow the [TUI user guide](TUI-GUIDE.md). Open `opsis tui shots.json` after installing the optional `[tui]` extra. Press `?` for help, `3` then `s` to start or resume a render, `q` to detach without stopping the job, and `x` to stop it.
+
 Generate and review keyframes **before** animating them. A bad still becomes a bad video, and a video shot costs far more GPU time.
 
 ## Step 0 — Check the host and GPU
@@ -184,4 +186,4 @@ From the Opsis checkout:
 env PYTHONPATH=src python3 -m pytest -q
 ```
 
-The planned terminal dashboard is described in [tui-spec.md](tui-spec.md). The CLI workflow above is the currently available path.
+The same production steps can be driven from the terminal dashboard. See the [TUI user guide](TUI-GUIDE.md) for keys, health counts, and detach-safe jobs. The engineering contract is in [tui-spec.md](tui-spec.md).

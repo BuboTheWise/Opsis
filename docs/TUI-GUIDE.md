@@ -1,0 +1,216 @@
+# Opsis terminal dashboard — user guide
+
+This is a first-time guide for sitting at a terminal and using `opsis tui`. You do not need to know how the video engine works. Press keys, watch the health line, and stop a run if the yellow warning says the same failure is repeating.
+
+The dashboard is a window onto the same pipeline as the command line. Opening it never starts a render. Work starts only when you press `s` (or `r` / `c`).
+
+For the engineering contract, see [tui-spec.md](tui-spec.md). For the command-line production path, see the [operator runbook](RUNBOOK.md).
+
+## Install and launch
+
+You need a storyboard file first. If you do not have one yet:
+
+```bash
+opsis storyboard --audio track.mp3 --lyrics lyrics.txt --out shots.json
+```
+
+From the Opsis checkout, install the optional dashboard extra, then open the dashboard:
+
+```bash
+pip install -e ".[tui]"
+opsis tui shots.json
+```
+
+If Opsis was installed with `./bootstrap.sh`, use that environment's Python:
+
+```bash
+.venv/bin/python -m pip install -e ".[tui]"
+opsis tui shots.json --out-dir renders --backend wangp-cli --audio track.mp3 --quality draft
+```
+
+Useful launch options:
+
+| Option | What it does |
+|---|---|
+| `shots.json` | Storyboard to watch. Defaults to `shots.json` in the current folder. |
+| `--out-dir renders` | Folder for clips, `manifest.json`, and the contact sheet. Defaults to `renders/` next to the storyboard. |
+| `--backend wangp-cli` | Real GPU renderer. Use `--backend mock` only for a dry run with no GPU. |
+| `--audio track.mp3` | Soundtrack used when you produce or assemble. |
+| `--quality draft` | Starting quality: `draft`, `fast`, or `final`. You can also cycle this later with `v`. |
+| `--snapshot` | Print the current status as JSON and exit. No dashboard, no Textual required. |
+
+The dashboard needs a real terminal (SSH, tmux, or a local window). It does not need a browser or a graphical desktop.
+
+If Textual is missing, Opsis prints:
+
+```text
+opsis tui requires the optional Textual dependency. Install it from the Opsis checkout with: python -m pip install -e ".[tui]"
+```
+
+## I just opened it — what do I press?
+
+1. Look at the numbered steps at the top. Step 1 **Plan** is already done if `shots.json` loaded.
+2. Press `2` to open **Keyframes**, then `s` to generate missing stills.
+3. Review `keyframes/contact-sheet.jpg`. Fix bad stills before spending GPU time on video.
+4. Press `3` to open **Produce**, then `s` to start or resume the video render.
+5. Watch the health line. If the yellow banner says consecutive shots failed the same way, press `x`, then `y`, and inspect the failed shots.
+6. When the shots look right, press `4`, then `s`, to assemble `final.mp4`.
+7. Press `?` at any time for the on-screen cheat sheet. Press `q` to leave the dashboard.
+
+While the dashboard is idle, the status line reads:
+
+```text
+Idle — press s to start/resume this step, 1-4 to switch steps, ? for help
+```
+
+## The four steps
+
+| Key | Step | What `s` does |
+|---|---|---|
+| `1` | Plan | Nothing to render. Create or edit `shots.json` with `opsis storyboard` before opening the dashboard. |
+| `2` | Keyframes | Generate missing scene stills into `keyframes/`. Existing stills are kept. |
+| `3` | Produce | Start a video render, or resume one that already has a `manifest.json`. Passing clips are reused. |
+| `4` | Assemble | Build `final.mp4` from the clips already in the output folder. |
+
+A typical first production:
+
+```bash
+opsis tui shots.json --out-dir renders --backend wangp-cli --audio track.mp3 --quality draft
+```
+
+Then: `2`, `s`, wait, `3`, `s`, wait, `4`, `s`.
+
+You cannot switch steps while a job is running. Detach with `q` or stop with `x` first.
+
+## Key cheat sheet
+
+Press `?` in the dashboard to open this list. Press `Esc` or `?` again to close it.
+
+| Key | Action |
+|---|---|
+| `1` `2` `3` `4` | Switch to Plan, Keyframes, Produce, or Assemble |
+| `s` | Start or resume the current step |
+| `q` or `Ctrl+C` | Detach safely. The dashboard closes; a running render keeps going |
+| `x` | Stop the running job. Asks you to confirm with `y` (stop) or `n` (keep running) |
+| `Space` | Mark or unmark the highlighted shot (a `*` appears on its id) |
+| `r` | Re-roll the marked shots, or the highlighted shot if none are marked |
+| `Enter` or `i` | Inspect the highlighted shot: status, QA result, and file paths |
+| `v` | Cycle quality: `draft` → `fast` → `final` → `draft` |
+| `b` | Toggle best-effort (assemble even if some shots failed QA) |
+| `c` | Rebuild the contact sheet |
+| `l` | Show or hide the raw log |
+| `f` | Refresh status from disk |
+| `?` | Open or close this help |
+| Arrow keys | Move through the shot list |
+| `Tab` | Move focus between the shot list and the log |
+
+To re-roll a few bad shots: move to a shot, press `Space` to mark it, repeat for the others, then press `r`. On Keyframes this regenerates those stills. On Produce this re-renders only those clips.
+
+Quality, best-effort, re-roll, and contact sheet are blocked while a job is running. The status line will say `A command is already running.`
+
+## How to read the dashboard
+
+### Health line
+
+Near the top you will see counts like:
+
+```text
+Passed 12  Failed 1  Retrying 1  Active 1  Pending 30  Skipped 2  33%  Elapsed 1h 02m  ETA 2h 10m  Worker PID 12345 alive
+```
+
+| Count | Meaning |
+|---|---|
+| **Passed** | This shot finished and passed QA. |
+| **Failed** | This shot used up its attempts, or the last attempt failed. |
+| **Retrying** | This shot is rendering again after a failed attempt. |
+| **Active** | This shot is rendering right now. |
+| **Pending** | This shot has not been rendered yet. |
+| **Skipped** | This shot was reused from an earlier successful result. No new GPU work. |
+
+`Worker idle` means nothing is running. `Worker PID … alive` means a render is in progress. `detached` means you (or a previous session) left the dashboard while that worker kept going, and this session has reattached to it.
+
+### Yellow warning banner
+
+The yellow line under the health counts is the anomaly alert. It appears when:
+
+- One or more shots failed QA. Inspect those shots before spending more GPU time.
+- A shot is retrying (`attempt 2/3` and so on). Repeated QA failures usually mean a setup problem, not bad luck.
+- Two or more shots in a row failed with the **same** QA code, for example `RESOLUTION_MISMATCH`. Retries will likely fail the same way.
+
+**When to stop:** if the banner says consecutive shots failed with the same code, press `x`, then `y`. Do not let the batch burn more GPU hours. Highlight a failed shot and press `Enter` or `i` to read the exact QA numbers, fix the cause (wrong size, missing keyframe, frozen clip, and so on), then start again.
+
+A single failed shot that later retries and passes is normal. A repeating identical failure is not.
+
+### Live WanGP progress
+
+The `Live:` line is the current shot's inner progress, parsed from the renderer log. A typical line looks like:
+
+```text
+Live: window 1/2 · denoise 5/12 · Low Noise
+```
+
+| Piece | Meaning |
+|---|---|
+| `model load / VRAM preload` | The model is loading. The GPU is busy even though denoise has not started. |
+| `window 1/2` | Long shots can render in more than one sliding window. |
+| `denoise 5/12` | Denoising step 5 of 12 for the current window. |
+| `Low Noise` (or similar) | The current phase name from the renderer. |
+
+`Live: idle` means no renderer progress line has arrived yet.
+
+### GPU vitals
+
+If `nvidia-smi` or `rocm-smi` is available, a line under the live progress shows GPU use, for example:
+
+```text
+GPU 98%  VRAM 22100/24576 MB  71C
+```
+
+That is utilization, memory used / total, and temperature. An empty line means the dashboard could not read GPU stats on this machine. High VRAM during a render is expected. If utilization stays near 0% for a long time while a worker is alive, check the raw log with `l`.
+
+### Inspect a failed shot
+
+Move to the shot and press `Enter` or `i`. The inspect panel shows the shot id, status, QA text, and file paths. The same QA text also appears in the shot table's **QA** column and in the small inspector under the progress bar.
+
+QA text includes the measured numbers when Opsis has them, for example:
+
+```text
+RESOLUTION_MISMATCH (got 832x464, expected 832x480)
+DURATION_MISMATCH (got 4.80s, expected 5.06s)
+FPS_MISMATCH (got 24.00, expected 16.00)
+```
+
+Other codes you may see: `BLACK_FRAMES`, `FROZEN_CLIP`, `INVALID_VIDEO`, `FLICKER_SPIKE`, `UNKNOWN_MODEL_TYPE`. Press `Esc` to close the inspect panel.
+
+The contact sheet (`c`, or `contact-sheet.jpg` in the output folder) is the fastest way to scan every shot at once. `FAIL` on a tile marks a shot that did not pass QA.
+
+## Leave the dashboard without killing the render
+
+Long renders survive SSH drops, closed windows, and a laptop reboot on your side. The GPU host keeps working.
+
+When you press `s`, Opsis starts the worker in the background and writes `<out-dir>/.tui-job.json` (plus `.tui-job.log`). That file records the worker process id, the command, and where the log and progress events live.
+
+| You do this | What happens |
+|---|---|
+| Press `q` or `Ctrl+C` | **Detach.** The dashboard closes. The render keeps running. |
+| Close the terminal or lose SSH | **Detach.** Same as `q`. The worker is not killed. |
+| Press `x`, then `y` | **Stop.** Opsis asks the worker to shut down, then cleans up leftover processes. Completed clips stay on disk. |
+| Press `x`, then `n` or `Esc` | Keep running. |
+
+To watch the same job again, run the **same** `opsis tui` command you used before, with the same storyboard and `--out-dir`. If `.tui-job.json` still points at a live worker, the dashboard reattaches automatically and restores progress, ETA, and the log tail.
+
+```bash
+opsis tui shots.json --out-dir renders --backend wangp-cli --audio track.mp3 --quality draft
+```
+
+After a clean finish, `.tui-job.json` may remain with `"alive": false`. That is leftover status, not a running job. Starting again with `s` is safe: Produce resumes and reuses passing clips.
+
+Remember: `q` leaves the GPU working. `x` stops it.
+
+## If something looks stuck
+
+- Status says idle and `s` does nothing useful on step 1: Plan is CLI-only. Run `opsis storyboard …` and reopen the dashboard.
+- `s` on Produce says a previous render is required for re-roll: start with `s` first so a `manifest.json` exists, then re-roll.
+- Yellow banner with the same QA code on consecutive shots: stop with `x`, inspect with `i`, fix the cause, then `s` to resume.
+- You detached and the GPU is still busy: that is expected. Reopen `opsis tui` with the same `--out-dir` to watch, or press `x` after reattaching if you really want to stop.
+- Raw renderer output is hidden: press `l` to show the log again.

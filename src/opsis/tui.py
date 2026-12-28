@@ -16,6 +16,32 @@ from opsis.ui_controller import Controller
 from opsis.ui_gpu import format_gpu_vitals, read_gpu_vitals
 from opsis.ui_progress import anomaly_alerts, format_inner_progress, health_counts, parse_renderer_progress
 
+IDLE_HINT = "Idle — press s to start/resume this step, 1-4 to switch steps, ? for help"
+
+HELP_TEXT = """Opsis dashboard help
+
+Workflow
+  1 Plan        storyboard is already loaded
+  2 Keyframes   s starts or resumes stills
+  3 Produce     s starts or resumes the video render
+  4 Assemble    s builds final.mp4 from existing clips
+
+Keys
+  s          Start / resume this step
+  q Ctrl+C   Detach safely (render keeps running)
+  x          Stop the job (asks y/n)
+  Space      Mark or unmark the highlighted shot
+  r          Re-roll marked shots (or the highlighted shot)
+  Enter / i  Inspect shot QA and file paths
+  v          Cycle quality draft / fast / final
+  b          Toggle best-effort
+  c          Rebuild the contact sheet
+  l          Show or hide the raw log
+  f          Refresh from disk
+  1-4        Switch steps
+  ? / Esc    Close this help
+"""
+
 
 def _plain(value: Any) -> str:
     return "" if value is None else str(value)
@@ -39,6 +65,19 @@ class InspectModal(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         yield Static(self._text, id="ui-inspect")
+
+    def action_dismiss_modal(self) -> None:
+        self.dismiss(None)
+
+
+class HelpModal(ModalScreen[None]):
+    BINDINGS = [
+        Binding("escape", "dismiss_modal", "Close"),
+        Binding("?", "dismiss_modal", "Close"),
+    ]
+
+    def compose(self) -> ComposeResult:
+        yield Static(HELP_TEXT, id="ui-help")
 
     def action_dismiss_modal(self) -> None:
         self.dismiss(None)
@@ -78,6 +117,15 @@ class OpsisApp(App[None]):
     #ui-side { width: 2fr; }
     #ui-log { height: 1fr; }
     #ui-inspect-pane { height: 8; }
+    HelpModal { align: center middle; }
+    #ui-help {
+        width: 72;
+        max-width: 90%;
+        height: auto;
+        padding: 1 2;
+        background: $surface;
+        border: solid $accent;
+    }
     """
     BINDINGS = [
         Binding("q", "quit_detach", "Detach", priority=True),
@@ -97,6 +145,7 @@ class OpsisApp(App[None]):
         Binding("c", "contact", "Contact"),
         Binding("x", "stop_job", "Stop"),
         Binding("l", "toggle_log", "Log"),
+        Binding("?", "help", "Help"),
     ]
 
     def __init__(self, config: dict[str, Any]) -> None:
@@ -109,6 +158,7 @@ class OpsisApp(App[None]):
         self.inner: dict[str, Any] | None = None
         self._last_log_len = 0
         self._prev_handlers: dict[int, Any] = {}
+        self._status_message: str | None = None
 
     def compose(self) -> ComposeResult:
         yield Static("", id="ui-header")
@@ -166,7 +216,7 @@ class OpsisApp(App[None]):
         try:
             self.controller.poll()
         except Exception as exc:  # noqa: BLE001
-            self.query_one("#ui-message", Static).update(str(exc))
+            self._set_status(str(exc))
             return
         self._consume_logs()
         self.refresh_view()
@@ -177,7 +227,7 @@ class OpsisApp(App[None]):
         try:
             self.controller.refresh()
         except Exception as exc:  # noqa: BLE001
-            self.query_one("#ui-message", Static).update(str(exc))
+            self._set_status(str(exc))
             return
         self.refresh_view()
 
@@ -267,6 +317,20 @@ class OpsisApp(App[None]):
             f"{completed}/{total_run} | Elapsed {elapsed} | ETA {eta}"
         )
         self._update_inspector()
+        self._refresh_status()
+
+    def _set_status(self, text: str | None) -> None:
+        self._status_message = text
+        self._refresh_status()
+
+    def _refresh_status(self) -> None:
+        if self._status_message:
+            text = self._status_message
+        elif not self.controller.running:
+            text = IDLE_HINT
+        else:
+            text = ""
+        self.query_one("#ui-message", Static).update(text)
 
     def _current_item(self) -> dict[str, Any] | None:
         table = self.query_one("#ui-items", DataTable)
@@ -315,9 +379,10 @@ class OpsisApp(App[None]):
         try:
             self.controller.select_step(step)
         except ValueError as exc:
-            self.query_one("#ui-message", Static).update(str(exc))
+            self._set_status(str(exc))
             return
         self.marked.clear()
+        self._status_message = None
         self.refresh_view()
 
     def action_toggle_mark(self) -> None:
@@ -352,7 +417,10 @@ class OpsisApp(App[None]):
             else:
                 self.controller.refresh()
         except Exception as exc:  # noqa: BLE001
-            self.query_one("#ui-message", Static).update(str(exc))
+            self._set_status(str(exc))
+        else:
+            if not self.controller.running:
+                self._status_message = None
         self.refresh_view()
 
     def action_start_step(self) -> None:
@@ -371,20 +439,21 @@ class OpsisApp(App[None]):
 
     def _launch(self, action: str, item_ids: list[str] | None = None) -> None:
         if self.controller.running:
-            self.query_one("#ui-message", Static).update("A command is already running.")
+            self._set_status("A command is already running.")
             return
         try:
             self.controller.start(action, item_ids)
         except (ValueError, OSError) as exc:
-            self.query_one("#ui-message", Static).update(str(exc))
+            self._set_status(str(exc))
             return
+        self._status_message = None
         self._last_log_len = 0
         self.query_one("#ui-log", RichLog).clear()
         self.refresh_view()
 
     def action_cycle_quality(self) -> None:
         if self.controller.running:
-            self.query_one("#ui-message", Static).update("A command is already running.")
+            self._set_status("A command is already running.")
             return
         order = ["draft", "fast", "final"]
         current = str(self.controller.state["options"].get("quality") or "draft")
@@ -398,7 +467,7 @@ class OpsisApp(App[None]):
 
     def action_toggle_best(self) -> None:
         if self.controller.running:
-            self.query_one("#ui-message", Static).update("A command is already running.")
+            self._set_status("A command is already running.")
             return
         options = self.controller.state["options"]
         options["allow_best_effort"] = not bool(options.get("allow_best_effort"))
@@ -410,7 +479,7 @@ class OpsisApp(App[None]):
 
     def action_stop_job(self) -> None:
         if not self.controller.running:
-            self.query_one("#ui-message", Static).update("No running job to stop.")
+            self._set_status("No running job to stop.")
             return
 
         def _done(confirm: bool | None) -> None:
@@ -421,6 +490,12 @@ class OpsisApp(App[None]):
 
     def _cancel_worker(self) -> None:
         self.controller.cancel()
+
+    def action_help(self) -> None:
+        if isinstance(self.screen, HelpModal):
+            self.screen.dismiss(None)
+            return
+        self.push_screen(HelpModal())
 
     def action_quit_detach(self) -> None:
         self.controller.detach()
