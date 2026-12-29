@@ -1047,6 +1047,15 @@ def generate_keyframes(
             return write_json(out / f"{label}.json", manifest) and read_manifest(out / f"{label}.json")
         if final:
             auto_contact_sheet(manifest, out, out, board=board)
+            if any(isinstance(shot, dict) and shot.get("props") for shot in board.get("shots") or []):
+                try:
+                    from opsis.contact_sheet import make_prop_review
+
+                    review = make_prop_review(out, board, manifest)
+                    if review is not None:
+                        manifest.setdefault("outputs", {})["prop_review"] = review.name
+                except Exception as exc:  # noqa: BLE001
+                    manifest["prop_review_warning"] = redact_text(str(exc))[:300]
         write_manifest(manifest, out / "manifest.json")
         return manifest
 
