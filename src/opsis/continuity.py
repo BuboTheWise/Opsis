@@ -91,26 +91,35 @@ def strip_singing(text: str) -> str:
     return cleaned or "Quiet closed-mouth expression, lips closed."
 
 
-def load_props_bible(board: dict[str, Any], storyboard_dir: Path) -> dict[str, Any]:
+def props_bible_path(board: dict[str, Any], storyboard_dir: Path) -> Path | None:
     candidates: list[Path] = []
     declared = board.get("props_bible")
     if isinstance(declared, str) and declared.strip():
-        candidates.append(storyboard_dir / declared)
-        candidates.append(Path(declared))
+        declared_path = Path(declared)
+        if declared_path.is_absolute():
+            candidates.append(declared_path)
+        else:
+            candidates.append(Path(storyboard_dir) / declared_path)
     candidates.extend([
-        storyboard_dir / "props.json",
-        storyboard_dir / "props" / "props.json",
-        storyboard_dir.parent.parent.parent.parent / "props" / "props.json",
+        Path(storyboard_dir) / "props.json",
+        Path(storyboard_dir) / "props" / "props.json",
+        Path(storyboard_dir).parent.parent.parent.parent / "props" / "props.json",
     ])
     for path in candidates:
         if path.is_file():
-            try:
-                doc = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if isinstance(doc, dict):
-                return doc
-    return {}
+            return path
+    return None
+
+
+def load_props_bible(board: dict[str, Any], storyboard_dir: Path) -> dict[str, Any]:
+    path = props_bible_path(board, storyboard_dir)
+    if path is None:
+        return {}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
 
 
 def grip_phrases(shot: dict[str, Any], bible: dict[str, Any]) -> list[str]:
@@ -245,10 +254,93 @@ def apply_continuity(board: dict[str, Any], *, storyboard_dir: str | Path, perso
     return board
 
 
+def _active_prop_state(prop: dict[str, Any], declared_state: str | None) -> tuple[str | None, dict[str, Any] | None]:
+    states = prop.get("states") if isinstance(prop.get("states"), dict) else {}
+    if declared_state:
+        state = states.get(declared_state)
+        return declared_state, state if isinstance(state, dict) else None
+    if "default" in states and isinstance(states.get("default"), dict):
+        return "default", states["default"]
+    return None, None
+
+
+def _prop_reference_path(prop: dict[str, Any], state: dict[str, Any] | None) -> str | None:
+    refs = prop.get("canonical_refs") if isinstance(prop.get("canonical_refs"), list) else []
+    if not refs:
+        return None
+    ref_key = (state or {}).get("ref_key") if isinstance(state, dict) else None
+    chosen = None
+    if isinstance(ref_key, str) and ref_key:
+        for ref in refs:
+            if isinstance(ref, dict) and (ref.get("angle") == ref_key or ref.get("path") == ref_key):
+                chosen = ref
+                break
+    if chosen is None:
+        chosen = refs[0] if isinstance(refs[0], dict) else {"path": refs[0]}
+    path = chosen.get("path") if isinstance(chosen, dict) else None
+    return str(path) if path else None
+
+
+def _lint_declared_props(board: dict[str, Any], storyboard_dir: Path) -> list[str]:
+    from opsis.schema import load_props_bible_doc
+
+    errors: list[str] = []
+    shots = [shot for shot in board.get("shots") or [] if isinstance(shot, dict) and shot.get("props")]
+    if not shots:
+        return errors
+    bible_file = props_bible_path(board, storyboard_dir)
+    if bible_file is None:
+        for shot in shots:
+            errors.append(f"{shot.get('id')}: props declared but no props bible found; add props.json or set props_bible")
+        return errors
+    try:
+        raw = json.loads(bible_file.read_text(encoding="utf-8"))
+        bible, _warnings = load_props_bible_doc(raw)
+    except Exception:
+        bible = {"props": {}}
+    props = bible.get("props") if isinstance(bible.get("props"), dict) else {}
+    bible_dir = bible_file.resolve().parent
+    for shot in shots:
+        sid = str(shot.get("id") or "?")
+        declared = shot.get("props")
+        if not isinstance(declared, list):
+            continue
+        for item in declared:
+            if not isinstance(item, dict):
+                continue
+            prop_id = str(item.get("id") or "")
+            prop = props.get(prop_id)
+            if not isinstance(prop, dict):
+                errors.append(f"{sid}: unknown prop id {prop_id}")
+                continue
+            state_name = item.get("state") if isinstance(item.get("state"), str) else None
+            states = prop.get("states") if isinstance(prop.get("states"), dict) else {}
+            if state_name and state_name not in states:
+                known = ", ".join(states) if states else ""
+                errors.append(f"{sid}: prop {prop_id} has no state {state_name}; known states: {known}")
+                continue
+            _name, state = _active_prop_state(prop, state_name)
+            refs = prop.get("canonical_refs") if isinstance(prop.get("canonical_refs"), list) else []
+            if not refs:
+                errors.append(f"{sid}: prop {prop_id} has no reference image")
+                continue
+            rel = _prop_reference_path(prop, state)
+            if not rel:
+                errors.append(f"{sid}: prop {prop_id} has no reference image")
+                continue
+            ref_path = Path(rel)
+            resolved = ref_path if ref_path.is_absolute() else bible_dir / ref_path
+            if not resolved.is_file():
+                errors.append(f"{sid}: prop {prop_id} reference not found: {rel}")
+    return errors
+
+
 def lint_storyboard(board: dict[str, Any], *, storyboard_dir: str | Path | None = None) -> list[str]:
     """Prescriptive continuity errors for a storyboard, before rendering."""
     errors: list[str] = []
     bible = load_props_bible(board, Path(storyboard_dir or "."))
+    if storyboard_dir is not None:
+        errors.extend(_lint_declared_props(board, Path(storyboard_dir)))
     for shot in board.get("shots") or []:
         sid = str(shot.get("id") or "?")
         raw = _text(shot, "keyframe_prompt", "motion_prompt", "acting_beats")
