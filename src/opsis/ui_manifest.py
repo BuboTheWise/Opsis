@@ -165,6 +165,51 @@ def _shot_attempts(attempts: list[Any], shot_id: str) -> list[dict[str, Any]]:
     ]
 
 
+def _qa_stats(attempt: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(attempt, dict):
+        return None
+    stats = attempt.get("qa_stats")
+    if isinstance(stats, dict) and stats:
+        return dict(stats)
+    probe = attempt.get("qa_probe") if isinstance(attempt.get("qa_probe"), dict) else {}
+    if not probe:
+        return None
+    merged = {
+        "duration_s": probe.get("duration_s"),
+        "fps": probe.get("fps"),
+        "width": probe.get("width"),
+        "height": probe.get("height"),
+    }
+    if all(value is None for value in merged.values()):
+        return None
+    return merged
+
+
+def merge_checkpoint_qa(state: dict[str, Any], out_dir: str | Path) -> dict[str, Any]:
+    """Copy checkpointed QA stats onto live items without changing run status."""
+    warnings: list[str] = []
+    manifest = _optional_manifest(Path(out_dir) / "manifest.json", warnings)
+    if manifest is None:
+        return state
+    attempts = list(manifest.get("attempts") or [])
+    for item in state.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        latest = _latest_attempt(attempts, str(item.get("id")))
+        stats = _qa_stats(latest)
+        if stats:
+            item["qa_stats"] = stats
+        if item.get("status") == "failed" and latest:
+            details = latest.get("failure_details") or latest.get("failure_codes") or []
+            if details and (not item.get("error") or item.get("error") in {"render failed", "failed"}):
+                item["error"] = ", ".join(str(c) for c in details)
+        if latest:
+            measured = _measured_duration_s(latest)
+            if measured is not None and item.get("measured_duration_s") is None:
+                item["measured_duration_s"] = measured
+    return state
+
+
 def _measured_duration_s(attempt: dict[str, Any] | None) -> float | None:
     if not isinstance(attempt, dict):
         return None
@@ -303,6 +348,14 @@ def load_state(
                     if measured is not None:
                         break
             item["measured_duration_s"] = measured
+            stats = _qa_stats(latest)
+            if stats is None:
+                for prior in reversed(shot_attempts):
+                    stats = _qa_stats(prior)
+                    if stats is not None:
+                        break
+            if stats:
+                item["qa_stats"] = stats
             if item["status"] != "reused":
                 item["render_s"] = _render_seconds(
                     shot_attempts,

@@ -169,6 +169,199 @@ def test_help_modal_opens_and_closes(tmp_path: Path) -> None:
     asyncio.run(run())
 
 
+def _long_board(tmp_path: Path, count: int = 46) -> Path:
+    shots = []
+    for i in range(count):
+        start = float(i)
+        shots.append({
+            "id": f"shot-{i + 1:03d}",
+            "start_s": start,
+            "end_s": start + 1.0,
+            "duration_s": 1.0,
+            "seed": i + 1,
+            "mode": "i2v",
+        })
+    board = {
+        "schema": "opsis-storyboard/1",
+        "duration_s": float(count),
+        "fps": 24,
+        "width": 832,
+        "height": 480,
+        "profile": "24gb-3090",
+        "shots": shots,
+    }
+    path = tmp_path / "shots.json"
+    path.write_text(json.dumps(board), encoding="utf-8")
+    return path
+
+
+def _long_config(tmp_path: Path) -> dict:
+    shots = _long_board(tmp_path)
+    return {
+        "input": str(shots.resolve()),
+        "out_dir": str((tmp_path / "renders").resolve()),
+        "backend": "mock",
+        "profile": None,
+        "audio": None,
+        "quality": "draft",
+        "quality_changed": False,
+    }
+
+
+def test_refresh_keeps_scroll_and_cursor_past_first_page(tmp_path: Path) -> None:
+    config = _long_config(tmp_path)
+
+    async def run() -> None:
+        app = OpsisApp(config)
+        async with app.run_test(size=(120, 24)) as pilot:
+            await pilot.pause()
+            table = app.query_one("#ui-items")
+            assert table.row_count == 46
+            table.focus()
+            await pilot.pause()
+            assert table.max_scroll_y > 0
+            target = 30
+            table.move_cursor(row=target)
+            await pilot.pause()
+            assert table.cursor_row == target
+            assert table.scroll_y > 0
+            cursor_row = table.cursor_row
+            scroll_y = table.scroll_y
+            highlight = app.highlight_id
+            inspector = _widget_text(app.query_one("#ui-inspect-pane"))
+            assert f"shot-{target + 1:03d}" in inspector
+            for _ in range(6):
+                app.refresh_view()
+                assert table.cursor_row == cursor_row
+                assert table.scroll_y == scroll_y
+                await pilot.pause()
+                assert table.cursor_row == cursor_row
+                assert table.scroll_y == scroll_y
+            assert app.highlight_id == highlight
+            inspector_after = _widget_text(app.query_one("#ui-inspect-pane"))
+            assert f"shot-{target + 1:03d}" in inspector_after
+            await pilot.press("q")
+
+    asyncio.run(run())
+
+
+def test_keyboard_and_wheel_scroll_all_rows(tmp_path: Path) -> None:
+    config = _long_config(tmp_path)
+
+    async def run() -> None:
+        from textual import events
+
+        app = OpsisApp(config)
+        async with app.run_test(size=(120, 24)) as pilot:
+            await pilot.pause()
+            table = app.query_one("#ui-items")
+            table.focus()
+            await pilot.pause()
+            for index in range(1, 46):
+                await pilot.press("down")
+                await pilot.pause()
+                app.refresh_view()
+                assert table.cursor_row == index
+                inspector = _widget_text(app.query_one("#ui-inspect-pane"))
+                assert f"shot-{index + 1:03d}" in inspector
+            assert table.scroll_y > 0
+            seen_scroll = table.scroll_y
+            await pilot._post_mouse_events([events.MouseScrollUp], "#ui-items", times=8)
+            await pilot.pause()
+            app.refresh_view()
+            await pilot.pause()
+            inspector = _widget_text(app.query_one("#ui-inspect-pane"))
+            row = table.cursor_row or 0
+            assert f"shot-{row + 1:03d}" in inspector
+            assert table.scroll_y <= seen_scroll
+            await pilot.press("q")
+
+    asyncio.run(run())
+
+
+def test_inspect_shows_qa_stats_and_old_manifest_code(tmp_path: Path) -> None:
+    shots = _board(tmp_path)
+    renders = tmp_path / "renders"
+    clip_dir = renders / "shots"
+    clip_dir.mkdir(parents=True)
+    (clip_dir / "shot-001-a1.mp4").write_bytes(b"clip")
+    (clip_dir / "shot-002-a1.mp4").write_bytes(b"clip")
+    manifest = {
+        "schema": "opsis-manifest/1",
+        "status": "failed",
+        "backend": "mock",
+        "attempts": [
+            {
+                "shot_id": "shot-001",
+                "attempt": 1,
+                "seed": 1,
+                "status": "failed",
+                "output": "shots/shot-001-a1.mp4",
+                "failure_codes": ["FROZEN_CLIP"],
+                "failure_details": ["FROZEN_CLIP"],
+                "qa_stats": {
+                    "motion": 0.52,
+                    "black_ratio": 0.0,
+                    "max_luma_jump": 1.2,
+                    "mean_luma": 40.0,
+                    "frame_count": 48,
+                    "frozen_threshold": 0.8,
+                    "duration_s": 2.0,
+                    "fps": 24.0,
+                    "width": 832,
+                    "height": 480,
+                },
+            },
+            {
+                "shot_id": "shot-002",
+                "attempt": 1,
+                "seed": 2,
+                "status": "failed",
+                "output": "shots/shot-002-a1.mp4",
+                "failure_codes": ["FROZEN_CLIP"],
+                "failure_details": ["FROZEN_CLIP"],
+                "qa_probe": {"duration_s": 1.5},
+            },
+        ],
+        "selected_clips": {
+            "shot-001": {"status": "failed", "output": "shots/shot-001-a1.mp4"},
+            "shot-002": {"status": "failed", "output": "shots/shot-002-a1.mp4"},
+        },
+        "failed_shots": ["shot-001", "shot-002"],
+    }
+    (renders / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    config = {
+        "input": str(shots.resolve()),
+        "out_dir": str(renders.resolve()),
+        "backend": "mock",
+        "profile": None,
+        "audio": None,
+        "quality": "draft",
+        "quality_changed": False,
+    }
+
+    async def run() -> None:
+        app = OpsisApp(config)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            inspector = _widget_text(app.query_one("#ui-inspect-pane"))
+            assert "FROZEN_CLIP" in inspector
+            assert "motion 0.52 (frozen below 0.80)" in inspector
+            await pilot.press("i")
+            await pilot.pause()
+            modal = _widget_text(app.screen.query_one("#ui-inspect"))
+            assert "motion 0.52 (frozen below 0.80)" in modal
+            await pilot.press("escape")
+            await pilot.press("down")
+            await pilot.pause()
+            old = _widget_text(app.query_one("#ui-inspect-pane"))
+            assert "FROZEN_CLIP" in old
+            assert "motion 0.52" not in old
+            await pilot.press("q")
+
+    asyncio.run(run())
+
+
 def test_narrow_layout(tmp_path: Path) -> None:
     config = _config(tmp_path)
 

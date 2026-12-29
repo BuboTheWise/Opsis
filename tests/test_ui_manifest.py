@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from opsis.ui_manifest import load_state
+from opsis.ui_manifest import load_state, merge_checkpoint_qa
 from opsis.ui_state import validate_state
 
 
@@ -73,6 +73,7 @@ def test_passed_failed_reused_missing_clips(tmp_path: Path) -> None:
     assert by_id["shot-001"]["render_s"] is None
     assert by_id["shot-002"]["render_s"] == 81.5
     assert state["steps"][2]["status"] == "failed"
+    assert by_id["shot-002"]["qa_stats"]["duration_s"] == 1.98
 
 
 def test_keyframe_records_and_job_input(tmp_path: Path) -> None:
@@ -96,6 +97,45 @@ def test_keyframe_records_and_job_input(tmp_path: Path) -> None:
     job.write_text(json.dumps({"schema": "opsis-job/1", "storyboard": "shots.json", "backend": "mock"}), encoding="utf-8")
     job_state = load_state(job, tmp_path / "renders")
     assert job_state["options"]["backend"] == "mock"
+
+
+def test_running_checkpoint_qa_stats_merge(tmp_path: Path) -> None:
+    path = _board(tmp_path)
+    renders = tmp_path / "renders"
+    shots = renders / "shots"
+    shots.mkdir(parents=True)
+    (shots / "shot-001-a1.mp4").write_bytes(b"clip")
+    (renders / "manifest.json").write_text(json.dumps({
+        "schema": "opsis-manifest/1",
+        "status": "running",
+        "attempts": [{
+            "shot_id": "shot-001",
+            "attempt": 1,
+            "status": "failed",
+            "output": "shots/shot-001-a1.mp4",
+            "failure_codes": ["FROZEN_CLIP"],
+            "failure_details": ["FROZEN_CLIP"],
+            "qa_stats": {
+                "motion": 0.52,
+                "frozen_threshold": 0.8,
+                "black_ratio": 0.0,
+                "max_luma_jump": 1.0,
+                "mean_luma": 40.0,
+                "frame_count": 48,
+                "duration_s": 2.0,
+                "fps": 24.0,
+                "width": 832,
+                "height": 480,
+            },
+        }],
+    }), encoding="utf-8")
+    state = load_state(path, renders)
+    state["items"][0]["status"] = "running"
+    state["items"][0]["error"] = "FROZEN_CLIP"
+    merge_checkpoint_qa(state, renders)
+    assert state["items"][0]["status"] == "running"
+    assert state["items"][0]["qa_stats"]["motion"] == 0.52
+    assert state["items"][0]["error"] == "FROZEN_CLIP"
 
 
 def test_malformed_optional_manifest_and_invalid_input(tmp_path: Path) -> None:

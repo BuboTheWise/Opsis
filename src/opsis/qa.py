@@ -408,6 +408,63 @@ def format_qa_failures(
     ]
 
 
+def collect_qa_stats(
+    report: dict[str, Any] | None,
+    shot: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Flatten analyze_frames output, the applied frozen threshold, and probe measurements."""
+    report = report or {}
+    frames = report.get("frames") if isinstance(report.get("frames"), dict) else {}
+    probe = report.get("probe") if isinstance(report.get("probe"), dict) else {}
+    threshold = report.get("frozen_threshold")
+    if threshold is None:
+        threshold = frozen_threshold_for_shot(shot)
+    stats: dict[str, Any] = {
+        "motion": frames.get("motion"),
+        "black_ratio": frames.get("black_ratio"),
+        "max_luma_jump": frames.get("max_luma_jump"),
+        "mean_luma": frames.get("mean_luma"),
+        "frame_count": frames.get("frame_count"),
+        "frozen_threshold": threshold,
+        "duration_s": probe.get("duration_s"),
+        "fps": probe.get("fps"),
+        "width": probe.get("width"),
+        "height": probe.get("height"),
+    }
+    return stats
+
+
+def format_qa_stats(stats: dict[str, Any] | None) -> str:
+    """Plain-language QA measurements for inspect views and the CLI."""
+    if not isinstance(stats, dict) or not stats:
+        return ""
+    lines: list[str] = []
+    motion = stats.get("motion")
+    threshold = stats.get("frozen_threshold")
+    if motion is not None and threshold is not None:
+        lines.append(f"motion {float(motion):.2f} (frozen below {float(threshold):.2f})")
+    elif motion is not None:
+        lines.append(f"motion {float(motion):.2f}")
+    if stats.get("black_ratio") is not None:
+        lines.append(f"black ratio {float(stats['black_ratio']):.2f}")
+    if stats.get("max_luma_jump") is not None:
+        lines.append(f"luma jump {float(stats['max_luma_jump']):.2f}")
+    if stats.get("mean_luma") is not None:
+        lines.append(f"mean luma {float(stats['mean_luma']):.1f}")
+    if stats.get("frame_count") is not None:
+        lines.append(f"frames {int(stats['frame_count'])}")
+    measured: list[str] = []
+    if stats.get("duration_s") is not None:
+        measured.append(f"{float(stats['duration_s']):.2f}s")
+    if stats.get("fps") is not None:
+        measured.append(f"{float(stats['fps']):.2f} fps")
+    if stats.get("width") and stats.get("height"):
+        measured.append(f"{int(stats['width'])}x{int(stats['height'])}")
+    if measured:
+        lines.append("measured " + ", ".join(measured))
+    return "\n".join(lines)
+
+
 def evaluate_shot(
     path: str | Path,
     *,
@@ -425,6 +482,8 @@ def evaluate_shot(
 ) -> dict[str, Any]:
     probe = probe_video(path)
     codes: list[str] = []
+    if frozen_motion_max is None:
+        frozen_motion_max = frozen_threshold_for_shot(shot)
     if not probe.get("ok"):
         codes.append(INVALID_VIDEO)
         return {
@@ -441,6 +500,7 @@ def evaluate_shot(
                 "fps": expected_fps,
             },
             "frames": {},
+            "frozen_threshold": frozen_motion_max,
         }
 
     frames = decode_gray_frames(path)
@@ -451,8 +511,6 @@ def evaluate_shot(
     if expected_duration_s is not None and probe.get("duration_s") is not None:
         if abs(float(probe["duration_s"]) - float(expected_duration_s)) > duration_tolerance_s:
             codes.append(DURATION_MISMATCH)
-    if frozen_motion_max is None:
-        frozen_motion_max = frozen_threshold_for_shot(shot)
     if shot_is_lipsync(shot):
         allow_aspect_bucket = True
 
@@ -517,4 +575,5 @@ def evaluate_shot(
             "fps": expected_fps,
         },
         "frames": stats,
+        "frozen_threshold": frozen_motion_max,
     }

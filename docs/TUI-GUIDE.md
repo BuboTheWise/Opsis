@@ -102,6 +102,7 @@ Press `?` in the dashboard to open this list. Press `Esc` or `?` again to close 
 | `f` | Refresh status from disk |
 | `?` | Open or close this help |
 | Arrow keys | Move through the shot list |
+| Mouse wheel | Scroll the shot list |
 | `Tab` | Move focus between the shot list and the log |
 
 To re-roll a few bad shots: move to a shot, press `Space` to mark it, repeat for the others, then press `r`. On Keyframes this regenerates those stills. On Produce this re-renders only those clips.
@@ -196,6 +197,29 @@ RESOLUTION_MISMATCH (got 832x464, expected 832x480)
 DURATION_MISMATCH (got 4.80s, expected 5.06s)
 FPS_MISMATCH (got 24.00, expected 16.00)
 ```
+
+When the attempt recorded QA stats, inspect and the right-hand detail panel also show those measurements in plain words, for example:
+
+```text
+FROZEN_CLIP
+motion 0.52 (frozen below 0.80)
+black ratio 0.00
+luma jump 1.20
+mean luma 40.0
+frames 48
+measured 2.00s, 24.00 fps, 832x480
+```
+
+`motion` is the mean frame-to-frame change. The frozen threshold is the bar that was actually applied to that shot (`0.80` for a normal shot, lower for lip-sync or intentionally slow shots). Older `manifest.json` files that only stored the failure code still open; inspect then shows the code without the extra lines.
+
+To recompute the same stats for clips already on disk, without rendering:
+
+```bash
+opsis qa-stats shots.json --out-dir renders
+opsis qa-stats shots.json --out-dir renders --shot shot-001 --json
+```
+
+`--shot` accepts `shot-001` or `001`. `--json` prints the numeric fields for a script or a small model. This command does not change QA thresholds and does not write a new render.
 
 Other codes you may see: `BLACK_FRAMES`, `FROZEN_CLIP`, `INVALID_VIDEO`, `FLICKER_SPIKE`, `UNKNOWN_MODEL_TYPE`. Press `Esc` to close the inspect panel.
 
