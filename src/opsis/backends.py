@@ -925,6 +925,15 @@ class WanGPCliBackend(VideoBackend):
             return RenderResult(False, out_path, self.name, detail)
         if out_path.exists() and out_path.stat().st_mtime >= t0 - 2.0:
             return RenderResult(True, out_path, self.name, "rendered")
+        shot_prefix = out_path.name.split("-a", 1)[0]
+        attempt_re = re.compile(r"^shot-.+-a\d+\.mp4$")
+
+        def _belongs_to_other_shot(name: str) -> bool:
+            if not attempt_re.match(name):
+                return False
+            other = name.split("-a", 1)[0]
+            return other != shot_prefix
+
         search_roots = [out_path.parent, self.wangp_dir / "outputs"]
         candidates: list[Path] = []
         for root in search_roots:
@@ -934,13 +943,24 @@ class WanGPCliBackend(VideoBackend):
                 try:
                     if vid.resolve() == out_path.resolve():
                         continue
+                    if _belongs_to_other_shot(vid.name):
+                        continue
                     if vid.stat().st_mtime >= t0 - 2.0:
                         candidates.append(vid)
                 except OSError:
                     continue
         if not candidates:
-            # fallback for stubbed/fast tests that write a static mtime inside out_path.parent
-            candidates = sorted(out_path.parent.rglob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True)
+            # Stubbed tests may write clip.mp4 or a same-shot file with a static mtime.
+            # Never pick another shot's leftover attempt file.
+            if out_path.parent.is_dir():
+                candidates = [
+                    p for p in out_path.parent.glob("*.mp4")
+                    if p.is_file()
+                    and p.resolve() != out_path.resolve()
+                    and not _belongs_to_other_shot(p.name)
+                    and (p.name.startswith(shot_prefix) or not attempt_re.match(p.name))
+                ]
+                candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         else:
             candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         if candidates:

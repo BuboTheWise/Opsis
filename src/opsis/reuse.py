@@ -106,23 +106,69 @@ def last_attempt_number(previous: dict[str, Any], shots_dir: Path, sid: str) -> 
     return max(numbers, default=0)
 
 
+def _request_expectations(
+    shot: dict[str, Any],
+    board: dict[str, Any],
+    previous: dict[str, Any] | None = None,
+    quality: str | None = None,
+    backend: str | None = None,
+) -> dict[str, Any]:
+    previous = previous or {}
+    backend_name = backend or str(previous.get("backend") or "")
+    quality_name = quality if quality is not None else previous.get("quality")
+    if backend_name == "wangp-cli":
+        from opsis.backends import wangp_qa_expectations
+
+        expected = wangp_qa_expectations(shot, board, quality_name if isinstance(quality_name, str) else None)
+        fps = expected.get("expected_fps")
+        duration = expected.get("expected_duration_s")
+        frames = None
+        if fps and duration:
+            frames = int(round(float(duration) * float(fps)))
+        expected["expected_frames"] = frames
+        return expected
+    return {
+        "expected_duration_s": float(shot["duration_s"]),
+        "expected_width": int(board["width"]),
+        "expected_height": int(board["height"]),
+        "expected_fps": float(board["fps"]),
+        "expected_frames": int(round(float(shot["duration_s"]) * float(board["fps"]))),
+    }
+
+
 def existing_clip(
     previous: dict[str, Any],
     out: Path,
     shot: dict[str, Any],
     board: dict[str, Any],
+    *,
+    quality: str | None = None,
+    backend: str | None = None,
 ) -> tuple[Path | None, str]:
     """Find a reusable clip and its QA status."""
-    from opsis.qa import evaluate_shot, probe_video
+    from opsis.qa import clip_matches_request, evaluate_shot, probe_video
 
     sid = str(shot["id"])
     shots_dir = out / "shots"
     clip, status = recorded_clip(previous, sid, out, shots_dir)
+    expectations = _request_expectations(shot, board, previous, quality=quality, backend=backend)
+
+    def _matches(path: Path) -> bool:
+        return clip_matches_request(
+            path,
+            expected_duration_s=expectations.get("expected_duration_s"),
+            expected_fps=expectations.get("expected_fps"),
+            expected_frames=expectations.get("expected_frames"),
+        )
 
     # An interrupted run may have written a newer clip after the last checkpoint.
     # Checkpoints are written after every shot, so normally the manifest is current.
     if clip is not None and status in {"passed", "failed"}:
         if not probe_video(clip).get("ok"):
+            return None, "missing"
+        if not _matches(clip):
+            # A leftover take from another quality preset or an earlier run
+            # must not be trusted just because the attempt filename matches.
             return None, "missing"
         expected_hash = None
         selected = (previous.get("selected_clips") or {}).get(sid) if isinstance(previous.get("selected_clips"), dict) else None
@@ -133,7 +179,10 @@ def existing_clip(
                 if isinstance(a, dict) and a.get("shot_id") == sid and a.get("output") and Path(str(a["output"])).name == clip.name:
                     expected_hash = a.get("sha256")
         if expected_hash and sha256_file(clip) != expected_hash:
-            return _evaluate_disk(clip, shot, board)
+            found, found_status = _evaluate_disk(clip, shot, board)
+            if found is not None and not _matches(found):
+                return None, "missing"
+            return found, found_status
         return clip, status
 
     # If the manifest recorded a winner that was deleted, don't silently reuse an older failed take.
@@ -147,6 +196,8 @@ def existing_clip(
 
     files = [p for _, p in clip_files(shots_dir, sid) if p.stat().st_size > 0]
     for candidate in reversed(files):
+        if not _matches(candidate):
+            continue
         found, found_status = _evaluate_disk(candidate, shot, board)
         if found is not None:
             return found, found_status

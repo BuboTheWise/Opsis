@@ -22,6 +22,7 @@ BG = (18, 20, 24)
 BAR = (30, 33, 40)
 WHITE = (240, 242, 245)
 RED = (190, 40, 48)
+AMBER = (168, 124, 32)
 
 # Built-in bitmap font: labels remain readable without Pillow or system fonts.
 _FONT = {
@@ -81,6 +82,7 @@ class Tile:
     kind: str = "video"
     time_s: float = 0.0
     failed: bool = False
+    warn: bool = False
 
 
 def read_manifest(path: Path | None) -> dict[str, Any]:
@@ -319,6 +321,15 @@ def collect_tiles(
     for sid in ids:
         clip, status = recorded_clip(man, sid, root, clips_dir)
         failed = status in {"failed", "missing"}
+        warn = False
+        latest = None
+        for attempt in man.get("attempts") or []:
+            if isinstance(attempt, dict) and str(attempt.get("shot_id")) == sid:
+                if latest is None or int(attempt.get("attempt") or 0) >= int(latest.get("attempt") or 0):
+                    latest = attempt
+        if latest and not failed:
+            warn_codes = list(latest.get("warnings") or ((latest.get("qa_stats") or {}).get("warnings") or []))
+            warn = "LOW_MOTION" in warn_codes
         duration = 0.0
         if clip is not None:
             try:
@@ -326,7 +337,7 @@ def collect_tiles(
             except ValueError:
                 clip = None
                 failed = True
-        tiles.append(Tile(sid, clip, "video", duration / 2.0, failed))
+        tiles.append(Tile(sid, clip, "video", duration / 2.0, failed, warn))
     return tiles, root
 
 
@@ -377,7 +388,7 @@ def _label_tile(frame: bytes, tile: Tile, width: int, height: int, bar: int) -> 
     total_h = height + bar
     buf = bytearray(frame)
     buf.extend(bytes(BAR) * (width * bar))
-    badge = "FAIL" if tile.failed else ""
+    badge = "FAIL" if tile.failed else ("WARN" if tile.warn else "")
     try:
         from PIL import Image, ImageDraw, ImageFont
     except ImportError:
@@ -410,7 +421,7 @@ def _label_tile(frame: bytes, tile: Tile, width: int, height: int, bar: int) -> 
             badge_w = 0
             if badge:
                 badge_w = int(draw.textlength(badge, font=font)) + pad * 2
-                draw.rectangle((width - badge_w, height, width - 1, total_h - 1), fill=RED)
+                draw.rectangle((width - badge_w, height, width - 1, total_h - 1), fill=RED if tile.failed else AMBER)
                 draw.text((width - badge_w + pad, height + bar / 2), badge, font=font, fill=WHITE, anchor="lm")
             draw.text((pad, height + bar / 2), tile.label, font=font, fill=WHITE, anchor="lm")
             out = io.BytesIO()
@@ -424,7 +435,7 @@ def _label_tile(frame: bytes, tile: Tile, width: int, height: int, bar: int) -> 
     y = height + max(0, (bar - 7 * scale) // 2)
     if badge:
         badge_w = len(badge) * 6 * scale + pad * 2
-        _rect(buf, width, total_h, width - badge_w, height, badge_w, bar, RED)
+        _rect(buf, width, total_h, width - badge_w, height, badge_w, bar, RED if tile.failed else AMBER)
         _bitmap_text(buf, width, total_h, width - badge_w + pad, y, badge, scale)
     _bitmap_text(buf, width, total_h, pad, y, tile.label, scale)
     return bytes(buf)
@@ -511,18 +522,30 @@ def auto_contact_sheet(
         if clips is not None and board is not None:
             tiles: list[Tile] = []
             failed = {str(s) for s in manifest.get("failed_shots") or []}
+            latest_by_shot: dict[str, dict] = {}
+            for attempt in manifest.get("attempts") or []:
+                if not isinstance(attempt, dict) or not attempt.get("shot_id"):
+                    continue
+                sid_a = str(attempt["shot_id"])
+                prev = latest_by_shot.get(sid_a)
+                if prev is None or int(attempt.get("attempt") or 0) >= int(prev.get("attempt") or 0):
+                    latest_by_shot[sid_a] = attempt
             for shot in board["shots"]:
                 sid = str(shot["id"])
                 clip = clips.get(sid)
                 duration = 0.0
                 bad = sid in failed or clip is None
+                latest = latest_by_shot.get(sid) or {}
+                warn_codes = list(latest.get("warnings") or ((latest.get("qa_stats") or {}).get("warnings") or []))
+                warn = (not bad) and "LOW_MOTION" in warn_codes
                 if clip is not None:
                     try:
                         duration = _duration(Path(clip))
                     except ValueError:
                         clip = None
                         bad = True
-                tiles.append(Tile(sid, Path(clip) if clip is not None else None, "video", duration / 2.0, bad))
+                        warn = False
+                tiles.append(Tile(sid, Path(clip) if clip is not None else None, "video", duration / 2.0, bad, warn))
             aspect = float(board.get("width") or 16) / float(board.get("height") or 9)
             render_tiles(tiles, dest, aspect=aspect)
         else:

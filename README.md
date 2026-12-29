@@ -392,6 +392,8 @@ Queue records use anonymous worker IDs and relative paths; they do not store hos
 | `opsis bootstrap` | Calls `bootstrap.sh` |
 | `opsis storyboard` | Builds `opsis-storyboard/1` `shots.json` from a Melos manifest and/or audio |
 | `opsis qa` | Checks one clip for black frames, frozen motion, flicker, duration, size, and fps |
+| `opsis qa-stats` | Recomputes QA stats for clips already on disk |
+| `opsis requalify` | Re-runs QA on failed shots already on disk and updates `manifest.json` when they now pass |
 | `opsis produce` | Closed-loop render, QA, retry, and assemble. Accepts `--profile`, `--gpu`, `--test [N]`, `--shots`, `--persona`, `--look`, `--burn-lyrics`, and `--quality draft\|fast\|final` |
 | `opsis tui` | Terminal health monitor for the pipeline. `--snapshot` prints `ui-state/1` JSON. Requires the optional `tui` extra |
 | `opsis persona` | `pull`, `import`, `list`, and `show` offline persona bundles |
@@ -403,7 +405,7 @@ Queue records use anonymous worker IDs and relative paths; they do not store hos
 
 Every verb accepts `--json`.
 
-Shot QA failure codes: `BLACK_FRAMES`, `FROZEN_CLIP`, `INVALID_VIDEO`, `FLICKER_SPIKE`, `DURATION_MISMATCH`, `RESOLUTION_MISMATCH`, `FPS_MISMATCH`. Each failure includes a short remediation hint.
+Shot QA failure codes: `BLACK_FRAMES`, `FROZEN_CLIP`, `INVALID_VIDEO`, `FLICKER_SPIKE`, `DURATION_MISMATCH`, `RESOLUTION_MISMATCH`, `FPS_MISMATCH`. Each failure includes a short remediation hint. `LOW_MOTION` is a warning: the shot passes and is not retried.
 
 ## Hardware metrics and scorecard
 

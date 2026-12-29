@@ -14,7 +14,7 @@ from opsis.assemble import assemble_video
 from opsis.provenance import safe_relpath
 from opsis.doctor import format_doctor, run_doctor
 from opsis.hardware import HardwareError, format_profiles, profiles_report
-from opsis.qa import collect_qa_stats, evaluate_shot, format_qa_stats
+from opsis.qa import collect_qa_stats, evaluate_shot, format_qa_stats, set_qa_cli_overrides
 from opsis.qa_loop import ShotSelectionError, produce, resolve_shot_id
 from opsis.schema import SchemaError, load_json, validate_job, validate_storyboard
 from opsis.personas import PersonaError, import_persona, list_personas, public_persona, pull_persona, resolve_persona
@@ -29,6 +29,31 @@ def _positive_int(value: str) -> int:
     if number <= 0:
         raise argparse.ArgumentTypeError("--test must be a positive integer")
     return number
+
+
+def _qa_bar_overrides(args: argparse.Namespace) -> dict[str, float]:
+    mapping = {
+        "frozen_motion": getattr(args, "frozen_motion", None),
+        "frozen_motion_lipsync": getattr(args, "frozen_motion_lipsync", None),
+        "frozen_motion_slow": getattr(args, "frozen_motion_slow", None),
+        "low_motion": getattr(args, "low_motion", None),
+        "low_motion_lipsync": getattr(args, "low_motion_lipsync", None),
+        "low_motion_slow": getattr(args, "low_motion_slow", None),
+    }
+    return {key: float(value) for key, value in mapping.items() if value is not None}
+
+
+def _apply_qa_bars(args: argparse.Namespace) -> None:
+    set_qa_cli_overrides(_qa_bar_overrides(args))
+
+
+def _add_qa_bar_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--frozen-motion", type=float, default=None, help="Hard-fail motion bar for normal shots (default 0.30)")
+    parser.add_argument("--frozen-motion-lipsync", type=float, default=None, help="Hard-fail motion bar for lip-sync shots (default 0.15)")
+    parser.add_argument("--frozen-motion-slow", type=float, default=None, help="Hard-fail motion bar for slow/still shots (default 0.20)")
+    parser.add_argument("--low-motion", type=float, default=None, help="LOW_MOTION warning bar for normal shots (default 0.80)")
+    parser.add_argument("--low-motion-lipsync", type=float, default=None, help="LOW_MOTION warning bar for lip-sync shots (default 0.80)")
+    parser.add_argument("--low-motion-slow", type=float, default=None, help="LOW_MOTION warning bar for slow/still shots (default 0.80)")
 
 
 def _print(payload: Any, as_json: bool) -> None:
@@ -131,6 +156,7 @@ def cmd_storyboard(args: argparse.Namespace) -> int:
 
 
 def cmd_qa(args: argparse.Namespace) -> int:
+    _apply_qa_bars(args)
     expected_duration = args.duration
     width = args.width
     height = args.height
@@ -194,6 +220,7 @@ def _qa_stats_clip(sid: str, out_dir: Path, manifest: dict[str, Any] | None) -> 
 
 
 def cmd_qa_stats(args: argparse.Namespace) -> int:
+    _apply_qa_bars(args)
     try:
         board = validate_storyboard(load_json(args.storyboard))
     except (SchemaError, OSError, ValueError, json.JSONDecodeError) as exc:
@@ -242,7 +269,13 @@ def cmd_qa_stats(args: argparse.Namespace) -> int:
         if not ok:
             failed = True
         codes = list(report.get("failure_details") or report.get("failure_codes") or [])
-        status = "passed" if ok else (", ".join(str(c) for c in codes) or "failed")
+        warnings = list(report.get("warning_codes") or [])
+        if ok and warnings:
+            status = "passed, " + ", ".join(str(c) for c in warnings)
+        elif ok:
+            status = "passed"
+        else:
+            status = ", ".join(str(c) for c in codes) or "failed"
         stats_text = format_qa_stats(stats)
         text = f"{sid}  {status}"
         if stats_text:
@@ -253,6 +286,7 @@ def cmd_qa_stats(args: argparse.Namespace) -> int:
             "clip": clip.name,
             "failure_codes": list(report.get("failure_codes") or []),
             "failure_details": codes,
+            "warning_codes": warnings,
             "qa_stats": stats,
             "text": text,
         }
@@ -291,7 +325,38 @@ def _resolve_produce_inputs(args: argparse.Namespace) -> tuple[Path, str, int, P
     return target, backend or "mock", int(max_attempts or 3), audio
 
 
+def cmd_requalify(args: argparse.Namespace) -> int:
+    from opsis.requalify import RequalifyError, requalify_shots
+
+    _apply_qa_bars(args)
+    shot_ids = None
+    if args.shot:
+        shot_ids = list(args.shot)
+    try:
+        out_dir = Path(args.out_dir).expanduser().resolve() if args.out_dir else (Path(args.storyboard).expanduser().resolve().parent / "renders")
+        payload = requalify_shots(
+            args.storyboard,
+            out_dir,
+            shot_ids=shot_ids,
+            dry_run=bool(args.dry_run),
+        )
+    except ShotSelectionError as exc:
+        _print({"ok": False, "error": str(exc), "next_actions": ["Pass --shot with a known shot id."]}, True if args.json else False)
+        return 2
+    except RequalifyError as exc:
+        _print({"ok": False, "error": str(exc), "next_actions": ["Wait until the render worker has stopped, then rerun opsis requalify."]}, True if args.json else False)
+        return 2
+    except (SchemaError, OSError, ValueError, json.JSONDecodeError) as exc:
+        _print({"ok": False, "error": str(exc), "next_actions": ["Pass a valid shots.json and an --out-dir that already has manifest.json."]}, True if args.json else False)
+        return 2
+    _print(payload, args.json)
+    if payload.get("failed_shots"):
+        return 1
+    return 0
+
+
 def cmd_produce(args: argparse.Namespace) -> int:
+    _apply_qa_bars(args)
     try:
         storyboard, backend, max_attempts, audio = _resolve_produce_inputs(args)
         if args.test is not None and args.shots:
@@ -924,6 +989,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--height", type=int)
     p.add_argument("--fps", type=float)
     p.add_argument("--json", action="store_true")
+    _add_qa_bar_flags(p)
     p.set_defaults(func=cmd_qa)
 
     p = sub.add_parser("qa-stats", help="Recompute QA stats for existing clips without rendering")
@@ -931,7 +997,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out-dir", default=None, help="Renders directory (default: <storyboard-dir>/renders)")
     p.add_argument("--shot", default=None, help="Only this shot id, for example shot-001 or 001")
     p.add_argument("--json", action="store_true")
+    _add_qa_bar_flags(p)
     p.set_defaults(func=cmd_qa_stats)
+
+    p = sub.add_parser("requalify", help="Re-run QA on failed shots already on disk and update the manifest")
+    p.add_argument("storyboard", help="shots.json storyboard")
+    p.add_argument("--out-dir", default=None, help="Renders directory (default: <storyboard-dir>/renders)")
+    p.add_argument("--shot", action="append", default=None, help="Only this shot id; repeat for more than one")
+    p.add_argument("--dry-run", action="store_true", help="Report what would change without writing manifest.json")
+    p.add_argument("--json", action="store_true")
+    _add_qa_bar_flags(p)
+    p.set_defaults(func=cmd_requalify)
 
     p = sub.add_parser("produce", help="Render shots, QA them, retry failures, and assemble")
     p.add_argument("input", help="shots.json or an opsis-job/1 file")
@@ -987,6 +1063,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--json", action="store_true")
     p.add_argument("--progress-jsonl", default=None, help="Write ui-event/1 NDJSON progress to this file")
+    _add_qa_bar_flags(p)
     from opsis.distributed_cli import add_render_flags
 
     add_render_flags(p, video=True)

@@ -1660,6 +1660,7 @@ def run_multi_gpu(
             "another multi-GPU run is using this output directory; "
             "if it stopped unexpectedly, remove .multi-gpu.lock and retry"
         ) from exc
+    os.write(fd, str(os.getpid()).encode("ascii"))
     os.close(fd)
 
     children: list[subprocess.Popen[Any]] = []

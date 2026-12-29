@@ -199,6 +199,11 @@ def merge_checkpoint_qa(state: dict[str, Any], out_dir: str | Path) -> dict[str,
         stats = _qa_stats(latest)
         if stats:
             item["qa_stats"] = stats
+        warnings = []
+        if latest:
+            warnings = list(latest.get("warnings") or (stats or {}).get("warnings") or [])
+        if warnings:
+            item["qa_warnings"] = warnings
         if item.get("status") == "failed" and latest:
             details = latest.get("failure_details") or latest.get("failure_codes") or []
             if details and (not item.get("error") or item.get("error") in {"render failed", "failed"}):
@@ -356,6 +361,9 @@ def load_state(
                         break
             if stats:
                 item["qa_stats"] = stats
+            qa_warnings = list((latest or {}).get("warnings") or (stats or {}).get("warnings") or [])
+            if qa_warnings:
+                item["qa_warnings"] = qa_warnings
             if item["status"] != "reused":
                 item["render_s"] = _render_seconds(
                     shot_attempts,

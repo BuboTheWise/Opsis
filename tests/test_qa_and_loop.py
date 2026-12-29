@@ -82,7 +82,7 @@ def test_produce_retries_failed_shot_and_succeeds(tmp_path: Path) -> None:
     stats = attempts[0].get("qa_stats") or {}
     assert stats.get("black_ratio") is not None
     assert stats.get("motion") is not None
-    assert stats.get("frozen_threshold") == 0.8
+    assert stats.get("frozen_threshold") == 0.3
     assert stats.get("frame_count")
     assert stats.get("duration_s") is not None
     assert stats.get("fps") is not None
