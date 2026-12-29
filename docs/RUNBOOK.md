@@ -25,7 +25,7 @@ For long SSH sessions, start `tmux` first so a disconnected terminal does not st
 
 ## Step 1 — Generate and inspect keyframes
 
-Check that every `prop_images` path exists and that lip-sync shots have audio. Optionally try three shots first:
+Check that every `prop_images` path exists relative to the directory that contains `shots.json`, and that lip-sync shots have audio. Relative prop paths, `props_bible`, and continuity knife references resolve from that storyboard directory even when the TUI, a detached worker, or `opsis keyframes` is started from another folder or writes to a separate `--out-dir`. Optionally try three shots first:
 
 ```fish
 opsis keyframes shots.json --backend wangp-cli --test 3

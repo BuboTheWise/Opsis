@@ -133,7 +133,7 @@ def test_wide_shot_keeps_prop_second_and_body_reference(project: Path):
 def test_resolution_priority_cwd_fallback_and_deduplication(project: Path):
     local = _image(project / "story" / "nested" / "tool.png")
     _image(project / "cwd" / "tool.png")
-    fallback = _image(project / "cwd" / "fallback.png")
+    _image(project / "cwd" / "fallback.png")
     face = _face()
     board = _write(project, [{
         "persona": "claudia",
@@ -145,7 +145,13 @@ def test_resolution_priority_cwd_fallback_and_deduplication(project: Path):
             "../nested/tool.png",
         ],
     }])
-    _assert_edit(_settings(board), [face, str(local.resolve()), str(fallback.resolve())])
+    # Relative paths resolve only against the storyboard directory. A cwd copy
+    # of fallback.png must not hide a missing storyboard-relative file.
+    found, missing = keyframes.resolve_prop_images(
+        json.loads(board.read_text())["shots"][0], board.parent
+    )
+    assert found == [local.resolve(), Path(face)]
+    assert missing == ["fallback.png"]
 
 
 def test_manifest_records_only_prop_basenames(project: Path):
@@ -222,6 +228,89 @@ def test_wangp_receives_prop_references(project: Path, monkeypatch):
     assert len(calls) == 2
     _assert_edit(calls[0], [_face(), str(prop.resolve())])
     _assert_edit(calls[1], [str(prop.resolve())])
+
+
+def _nested_prop_project(project: Path) -> tuple[Path, Path, Path]:
+    story = project / "tracks" / "song" / "video" / "cut"
+    refs = project / "props" / "references"
+    first = _image(refs / "utility-knife-crop.jpg")
+    second = _image(refs / "crossdraw-knife.jpg")
+    (project / "props" / "props.json").write_text(
+        json.dumps({"props": {"crossdraw": {"id": "crossdraw", "reference": "references/crossdraw-knife.jpg"}}}),
+        encoding="utf-8",
+    )
+    board = {
+        "schema": "opsis-storyboard/1",
+        "fps": 24,
+        "width": 160,
+        "height": 96,
+        "duration_s": 1.0,
+        "props_bible": "../../../../props/props.json",
+        "shots": [{
+            "id": "shot-001",
+            "start_s": 0.0,
+            "end_s": 1.0,
+            "duration_s": 1.0,
+            "seed": 10,
+            "mode": "i2v",
+            "persona": None,
+            "uses_knife": True,
+            "knife_visible": True,
+            "keyframe_prompt": "hands hold a single sheathed knife worn horizontally",
+            "motion_prompt": "slow camera move",
+            "prop_images": [
+                "../../../../props/references/utility-knife-crop.jpg",
+                "../../../../props/references/crossdraw-knife.jpg",
+            ],
+        }],
+    }
+    story.mkdir(parents=True, exist_ok=True)
+    path = story / "shots.json"
+    path.write_text(json.dumps(board), encoding="utf-8")
+    return path, first, second
+
+
+def test_nested_prop_images_resolve_from_storyboard_dir_not_cwd(project: Path, monkeypatch):
+    board, first, second = _nested_prop_project(project)
+    other = project / "other-cwd"
+    other.mkdir()
+    decoy = _image(other / "crossdraw-knife.jpg")
+    monkeypatch.chdir(other)
+    prepared, _ = prepare_board(json.loads(board.read_text()), storyboard_dir=board.parent)
+    found, missing = keyframes.resolve_prop_images(prepared["shots"][0], board.parent)
+    assert missing == []
+    assert found == [first.resolve(), second.resolve()]
+    assert decoy.resolve() not in found
+    settings = keyframes.keyframe_settings(prepared["shots"][0], prepared, storyboard_dir=board.parent)
+    assert settings["image_refs"] == [str(first.resolve()), str(second.resolve())]
+    manifest, code = keyframes.generate_keyframes(
+        board, project / "renders-out", backend_name="mock", unload_ollama=False
+    )
+    assert code == 0, manifest
+    assert manifest["keyframes"]["shot-001"]["status"] == "passed"
+    assert manifest["keyframes"]["shot-001"]["prop_refs"] == ["utility-knife-crop.jpg", "crossdraw-knife.jpg"]
+
+
+def test_detached_worker_resolves_nested_prop_images(project: Path, monkeypatch):
+    board, first, second = _nested_prop_project(project)
+    other = project / "worker-cwd"
+    other.mkdir()
+    monkeypatch.chdir(other)
+    queue = project / "queue"
+    distributed.init_queue(board, queue, stage="keyframes")
+    saved = json.loads((queue / "shots.json").read_text())
+    refs = saved["shots"][0]["prop_images"]
+    assert len(refs) == 2
+    assert (queue / refs[0]).read_bytes() == first.read_bytes()
+    assert (queue / refs[1]).read_bytes() == second.read_bytes()
+    first.unlink()
+    second.unlink()
+    manifest, code = keyframes.generate_keyframes(
+        queue / "shots.json", backend_name="mock", unload_ollama=False
+    )
+    assert code == 0, manifest
+    assert manifest["keyframes"]["shot-001"]["status"] == "passed"
+    assert manifest["keyframes"]["shot-001"]["prop_refs"] == ["utility-knife-crop.jpg", "crossdraw-knife.jpg"]
 
 
 def test_distributed_queue_copies_prop_images(project: Path):

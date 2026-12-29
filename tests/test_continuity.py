@@ -88,6 +88,31 @@ def test_prop_handoff_and_knife_and_grip(tmp_path: Path) -> None:
     assert "handing it back" in shot["composed_negative_prompt"]
     assert "morphing props" in shot["composed_negative_prompt"]
     assert any("crossdraw" in str(p) for p in shot["prop_images"])
+    assert shot["prop_images"].count("props/references/claudia-machaira-crossdraw.jpg") <= 1
+
+
+def test_knife_continuity_does_not_append_unresolved_default_path(tmp_path: Path) -> None:
+    refs = tmp_path / "props" / "references"
+    refs.mkdir(parents=True)
+    (refs / "crossdraw-knife.jpg").write_bytes(b"knife")
+    story = tmp_path / "tracks" / "song" / "video" / "cut"
+    story.mkdir(parents=True)
+    board = _board({
+        "uses_knife": True,
+        "knife_visible": True,
+        "prop_images": ["../../../../props/references/crossdraw-knife.jpg"],
+        "keyframe_prompt": "a single sheathed knife worn horizontally",
+    })
+    board["props_bible"] = "../../../../props/props.json"
+    (tmp_path / "props" / "props.json").write_text("{}", encoding="utf-8")
+    prepared, _ = prepare_board(board, storyboard_dir=story, persona="claudia")
+    props = prepared["shots"][0]["prop_images"]
+    assert props == ["../../../../props/references/crossdraw-knife.jpg"]
+    from opsis.keyframes import resolve_prop_images
+
+    found, missing = resolve_prop_images(prepared["shots"][0], story)
+    assert missing == []
+    assert found == [(refs / "crossdraw-knife.jpg").resolve()]
 
 
 def test_lint_prescriptive_errors(tmp_path: Path) -> None:

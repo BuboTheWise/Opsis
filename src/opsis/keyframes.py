@@ -61,6 +61,45 @@ def _basename(value: Any) -> str:
     return Path(text).name or "unnamed"
 
 
+def storyboard_base_dir(
+    shot: dict[str, Any] | None = None, storyboard_dir: str | Path | None = None
+) -> Path | None:
+    """Directory that relative storyboard assets resolve against.
+
+    Prefer the explicit storyboard directory, then the path recorded on the
+    prepared shot. Never fall back to the process working directory: TUI jobs,
+    detached workers, and queue snapshots often run from another folder.
+    """
+    if storyboard_dir is not None:
+        return Path(storyboard_dir)
+    recorded = ((shot or {}).get("_opsis") or {}).get("storyboard_dir")
+    if recorded:
+        return Path(str(recorded))
+    return None
+
+
+def resolve_storyboard_file(
+    value: str | Path, storyboard_dir: str | Path | None
+) -> Path | None:
+    """Return an existing file for a storyboard-relative or absolute path."""
+    try:
+        path = Path(value).expanduser()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    candidates: list[Path] = []
+    if path.is_absolute():
+        candidates.append(path)
+    elif storyboard_dir is not None:
+        candidates.append(Path(storyboard_dir) / path)
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                return candidate.resolve()
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return None
+
+
 def resolve_prop_images(
     shot: dict[str, Any], storyboard_dir: str | Path | None = None
 ) -> tuple[list[Path], list[str]]:
@@ -74,25 +113,14 @@ def resolve_prop_images(
         items = list(raw)
     else:
         return [], ["invalid prop_images value"]
-    if storyboard_dir is None:
-        storyboard_dir = (shot.get("_opsis") or {}).get("storyboard_dir")
-    base = Path(storyboard_dir) if storyboard_dir is not None else Path.cwd()
+    base = storyboard_base_dir(shot, storyboard_dir)
     found: list[Path] = []
     missing: list[str] = []
     for item in items:
         if not isinstance(item, (str, Path)) or not str(item).strip():
             missing.append("invalid prop image")
             continue
-        resolved = None
-        try:
-            path = Path(item).expanduser()
-            candidates = [path] if path.is_absolute() else [base / path, Path.cwd() / path]
-            for candidate in candidates:
-                if candidate.is_file():
-                    resolved = candidate.resolve()
-                    break
-        except (OSError, ValueError, RuntimeError):
-            resolved = None
+        resolved = resolve_storyboard_file(item, base)
         if resolved is None:
             name = _basename(item)
             if name not in missing:

@@ -102,7 +102,7 @@ Add `prop_images` to a shot to keep an object consistent across keyframes:
 {"id": "shot-002", "prop_images": ["props/tool.png"]}
 ```
 
-Paths are relative to the directory containing `shots.json`, with the current working directory as a fallback. A single path string is also accepted. The persona's single portrait (or its face sheet as a fallback) is the first reference image, followed by the prop images in order. Any shot with reference images uses the image-editing model. If a requested prop image is missing, that shot fails and the manifest records the missing filename.
+Paths are relative to the directory containing `shots.json`. Absolute paths are accepted. The current working directory is not used, so the same storyboard resolves from a TUI job, a detached worker, or another folder. A single path string is also accepted. The persona's single portrait (or its face sheet as a fallback) is the first reference image, followed by the prop images in order. Any shot with reference images uses the image-editing model. If a requested prop image is missing, that shot fails and the manifest records the missing filename.
 
 Use `opsis keyframes shots.json --test 3` to try the first three shots first.
 
