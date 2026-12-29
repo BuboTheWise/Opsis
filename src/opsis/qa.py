@@ -342,9 +342,22 @@ def resolution_is_480p_bucket(width: int, height: int) -> bool:
     return shorter >= BUCKET_MIN_SIDE and longer <= BUCKET_MAX_SIDE
 
 
-# WanGP aligns every requested canvas down to the model VAE block (usually 16)
+# WanGP aligns every requested canvas down to the model VAE block
 # and, for I2V, reallocates that pixel budget to the start-image aspect ratio.
+# Wan 2.2 14B uses 16. Wan 2.2 TI2V-5B uses 32: a draft 832x480 request with a
+# 1280x704 start image emits 864x480, not the 14B snap of 848x464.
 WAN_BLOCK = 16
+TI2V_BLOCK = 32
+
+
+def wangp_block_for_shot(shot: dict[str, Any] | None) -> int:
+    """VAE block WanGP uses for the model that actually rendered this shot."""
+    if not shot:
+        return WAN_BLOCK
+    model = str(shot.get("_render_model") or shot.get("model") or "").lower()
+    if "ti2v" in model or model.endswith("5b") or model == "ti2v_2_2":
+        return TI2V_BLOCK
+    return WAN_BLOCK
 # When the start image is missing, still accept the common WanGP 16:9 / 9:16
 # snaps of a draft 832x480 request (848x480, 832x464, 480x848, 464x832).
 I2V_HINT_ASPECTS = ((16, 9), (9, 16))
@@ -473,9 +486,16 @@ def accepted_i2v_resolutions(
         images.append((expected_width, expected_height))
         for aspect_w, aspect_h in I2V_HINT_ASPECTS:
             images.append((aspect_w * 64, aspect_h * 64))
+        # Storyboard keyframes are often 1280x704, not 16:9.
+        images.append((1280, 704))
+    block = wangp_block_for_shot(shot)
     for image_w, image_h in images:
         for fit in (0, 1, 2):
-            accepted.add(wangp_i2v_dimensions(expected_width, expected_height, image_w, image_h, fit))
+            accepted.add(
+                wangp_i2v_dimensions(
+                    expected_width, expected_height, image_w, image_h, fit, block=block
+                )
+            )
     return accepted
 
 
@@ -496,7 +516,8 @@ def resolution_matches_request(
         return True
     if allow_aspect_bucket and resolution_is_480p_bucket(width, height):
         return True
-    aligned = (wangp_align_down(expected_width), wangp_align_down(expected_height))
+    block = wangp_block_for_shot(shot)
+    aligned = (wangp_align_down(expected_width, block), wangp_align_down(expected_height, block))
     if (width, height) == aligned:
         return True
     if shot_is_i2v(shot) and min(expected_width, expected_height) >= BUCKET_MIN_SIDE:
