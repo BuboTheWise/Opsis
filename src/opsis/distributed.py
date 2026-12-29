@@ -1627,6 +1627,11 @@ def run_multi_gpu(
     prev_settings = previous.get("run_settings") if isinstance(previous.get("run_settings"), dict) else {}
 
     board = validate_storyboard(load_json(storyboard))
+    if audio is None:
+        from opsis.reuse import require_assembly_audio, storyboard_declares_audio
+
+        if storyboard_declares_audio(board):
+            audio = require_assembly_audio(board, storyboard)
     if incremental:
         if quality is None and previous.get("quality"):
             quality = str(previous["quality"])
@@ -1638,12 +1643,7 @@ def run_multi_gpu(
         if rerender is not None and previous.get("allow_best_effort"):
             allow_best_effort = True
         if audio is None:
-            from opsis.reuse import require_assembly_audio, storyboard_declares_audio
-
-            if storyboard_declares_audio(board):
-                audio = require_assembly_audio(board, storyboard)
-            else:
-                audio, _ = restore_audio(previous, board, storyboard, out)
+            audio, _ = restore_audio(previous, board, storyboard, out)
         prev_preview = previous.get("preview")
         if test_count is None and not shot_ids and isinstance(prev_preview, dict):
             ids = [str(x) for x in prev_preview.get("shot_ids") or []]
