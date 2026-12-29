@@ -78,7 +78,7 @@ def test_bare_test_renders_first_three_shots(tmp_path: Path) -> None:
     board = tmp_path / "shots.json"
     board.write_text(json.dumps(_board()), encoding="utf-8")
     out = tmp_path / "run"
-    code = main(["produce", str(board), "--out-dir", str(out), "--backend", "mock", "--test", "--no-unload-ollama", "--json"])
+    code = main(["produce", str(board), "--out-dir", str(out), "--backend", "mock", "--test", "--no-unload-ollama", "--json", "--allow-t2v-fallback"])
     assert code == 0
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     ids = sorted({a["shot_id"] for a in manifest["attempts"]})
@@ -91,7 +91,7 @@ def test_test_one_renders_first_shot(tmp_path: Path) -> None:
     board = tmp_path / "shots.json"
     board.write_text(json.dumps(_board()), encoding="utf-8")
     out = tmp_path / "run"
-    code = main(["produce", str(board), "--out-dir", str(out), "--backend", "mock", "--test", "1", "--no-unload-ollama", "--json"])
+    code = main(["produce", str(board), "--out-dir", str(out), "--backend", "mock", "--test", "1", "--no-unload-ollama", "--json", "--allow-t2v-fallback"])
     assert code == 0
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     ids = sorted({a["shot_id"] for a in manifest["attempts"]})
@@ -104,7 +104,7 @@ def test_shots_flag_selects_named_ids(tmp_path: Path) -> None:
     out = tmp_path / "run"
     code = main([
         "produce", str(board), "--out-dir", str(out), "--backend", "mock",
-        "--shots", "001,004", "--no-unload-ollama", "--json",
+        "--shots", "001,004", "--no-unload-ollama", "--json", "--allow-t2v-fallback",
     ])
     assert code == 0
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
@@ -118,7 +118,7 @@ def test_test_and_shots_are_mutually_exclusive(tmp_path: Path, capsys) -> None:
     board.write_text(json.dumps(_board()), encoding="utf-8")
     code = main([
         "produce", str(board), "--out-dir", str(tmp_path / "run"), "--backend", "mock",
-        "--test", "--shots", "001", "--json",
+        "--test", "--shots", "001", "--json", "--allow-t2v-fallback",
     ])
     assert code == 2
     payload = json.loads(capsys.readouterr().out)
@@ -130,7 +130,7 @@ def test_unknown_shot_id_errors(tmp_path: Path, capsys) -> None:
     board.write_text(json.dumps(_board()), encoding="utf-8")
     code = main([
         "produce", str(board), "--out-dir", str(tmp_path / "run"), "--backend", "mock",
-        "--shots", "001,099", "--json",
+        "--shots", "001,099", "--json", "--allow-t2v-fallback",
     ])
     assert code == 2
     payload = json.loads(capsys.readouterr().out)
@@ -142,7 +142,7 @@ def test_non_positive_test_is_rejected(tmp_path: Path) -> None:
     board = tmp_path / "shots.json"
     board.write_text(json.dumps(_board()), encoding="utf-8")
     try:
-        main(["produce", str(board), "--out-dir", str(tmp_path / "run"), "--test", "0"])
+        main(["produce", str(board), "--out-dir", str(tmp_path / "run"), "--test", "0", "--allow-t2v-fallback"])
     except SystemExit as exc:
         assert exc.code == 2
     else:
@@ -161,6 +161,7 @@ def test_preview_assembly_trims_contiguous_audio(tmp_path: Path) -> None:
         unload_ollama=False,
         audio=audio,
         test_count=3,
+        allow_t2v_fallback=True,
     )
     assert code == 0, manifest
     final = out / "final.mp4"
@@ -183,6 +184,7 @@ def test_preview_assembly_concats_noncontiguous_audio(tmp_path: Path) -> None:
         unload_ollama=False,
         audio=audio,
         shot_ids="001,004",
+        allow_t2v_fallback=True,
     )
     assert code == 0, manifest
     final = out / "final.mp4"

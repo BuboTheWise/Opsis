@@ -73,6 +73,8 @@ Storyboard shots are about 7 seconds and each starts from its own keyframe. To k
 
 ## Step 2 — Choose quality and produce video
 
+Generate keyframes before produce. `opsis produce` stops when an i2v shot has no start still and prints the `opsis keyframes` command to run. `--allow-t2v-fallback` renders those shots as text-to-video anyway.
+
 Always pass `--quality` and `--backend wangp-cli`. **Omitting `--quality` selects `final`. Omitting `--backend` on a plain storyboard selects the mock backend**, which is only for testing.
 
 Observed on a 24 GB RTX 3090 with Wan 2.2 14B image-to-video:

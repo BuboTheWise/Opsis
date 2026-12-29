@@ -44,7 +44,7 @@ def _board(tmp_path: Path, *, fail: bool = False) -> Path:
 def test_qa_stats_cli_json_and_text(tmp_path: Path, capsys) -> None:
     shots = _board(tmp_path, fail=True)
     out = tmp_path / "renders"
-    produce(shots, out, backend_name="mock", max_attempts=1, unload_ollama=False)
+    produce(shots, out, backend_name="mock", max_attempts=1, unload_ollama=False, allow_t2v_fallback=True)
     code = main(["qa-stats", str(shots), "--out-dir", str(out), "--json"])
     captured = capsys.readouterr()
     payload = json.loads(captured.out)

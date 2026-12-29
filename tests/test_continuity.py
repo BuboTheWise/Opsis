@@ -105,6 +105,13 @@ def test_lint_prescriptive_errors(tmp_path: Path) -> None:
     assert main(["lint", str(path), "--json"]) == 1
 
     clean = _board({})
+    (tmp_path / "keyframes").mkdir()
+    (tmp_path / "keyframes" / "shot-001.png").write_bytes(
+        bytes.fromhex(
+            "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+            "0000000d4944415478da63fcffff3f0300050001a5f645400000000049454e44ae426082"
+        )
+    )
     assert lint_storyboard(clean, storyboard_dir=tmp_path) == []
     path.write_text(json.dumps(clean), encoding="utf-8")
     assert main(["lint", str(path)]) == 0

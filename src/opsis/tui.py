@@ -55,6 +55,15 @@ def _plain(value: Any) -> str:
     return "" if value is None else str(value)
 
 
+def _fallback_text(fallback: Any) -> str:
+    if not isinstance(fallback, dict) or not fallback:
+        return "none"
+    source = fallback.get("from") or "?"
+    dest = fallback.get("to") or "?"
+    reason = fallback.get("reason") or "model fallback"
+    return f"{source} -> {dest} ({reason})"
+
+
 def _home_prefix(path: str | None) -> str:
     if not path:
         return "not available"
@@ -483,6 +492,7 @@ class OpsisApp(App[None]):
             f"Clip: {format_clip_cell(item.get('duration_s'), item.get('measured_duration_s'))}  "
             f"Render: {format_render_cell(item, run)}\n"
             f"QA: {self._qa_detail_text(item)}\n"
+            f"fallback: {_fallback_text(item.get('model_fallback'))}\n"
             f"artifact: {_home_prefix(item.get('artifact'))}\n"
             f"manifest: {_home_prefix(artifacts.get('manifest'))}"
         )

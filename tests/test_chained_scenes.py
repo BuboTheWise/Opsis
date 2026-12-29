@@ -131,7 +131,7 @@ def test_produce_chained_scene_resume_and_segment_retry(tmp_path: Path) -> None:
     path = tmp_path / "shots.json"
     path.write_text(json.dumps(board), encoding="utf-8")
     out = tmp_path / "run"
-    manifest, code = produce(path, out, backend_name="mock", max_attempts=3, unload_ollama=False, no_audio=True)
+    manifest, code = produce(path, out, backend_name="mock", max_attempts=3, unload_ollama=False, no_audio=True, allow_t2v_fallback=True)
     assert code == 0, manifest
     scene = manifest["scenes"]["shot-001"]
     assert scene["status"] == "passed"
@@ -145,7 +145,7 @@ def test_produce_chained_scene_resume_and_segment_retry(tmp_path: Path) -> None:
     joined = out / "shots" / "shot-001-a1.mp4"
     assert joined.is_file()
     # Resume reuses the joined scene.
-    manifest2, code2 = produce(path, out, backend_name="mock", resume=True, unload_ollama=False, no_audio=True)
+    manifest2, code2 = produce(path, out, backend_name="mock", resume=True, unload_ollama=False, no_audio=True, allow_t2v_fallback=True)
     assert code2 == 0, manifest2
     assert "shot-001" in (manifest2.get("incremental") or {}).get("reused", [])
 
@@ -158,7 +158,7 @@ def test_resume_mid_scene_keeps_finished_segment(tmp_path: Path) -> None:
     path = tmp_path / "shots.json"
     path.write_text(json.dumps(board), encoding="utf-8")
     out = tmp_path / "run"
-    manifest, code = produce(path, out, backend_name="mock", unload_ollama=False, no_audio=True)
+    manifest, code = produce(path, out, backend_name="mock", unload_ollama=False, no_audio=True, allow_t2v_fallback=True)
     assert code == 0, manifest
     seg1 = out / manifest["scenes"]["shot-001"]["segments"][0]["output"]
     digest = seg1.read_bytes()
@@ -173,7 +173,7 @@ def test_resume_mid_scene_keeps_finished_segment(tmp_path: Path) -> None:
     man["scenes"]["shot-001"]["segments"] = man["scenes"]["shot-001"]["segments"][:1]
     man["selected_clips"] = {}
     (out / "manifest.json").write_text(json.dumps(man), encoding="utf-8")
-    manifest2, code2 = produce(path, out, backend_name="mock", resume=True, unload_ollama=False, no_audio=True)
+    manifest2, code2 = produce(path, out, backend_name="mock", resume=True, unload_ollama=False, no_audio=True, allow_t2v_fallback=True)
     assert code2 == 0, manifest2
     assert seg1.read_bytes() == digest
     assert (out / "shots" / "shot-001-a1.mp4").is_file() or list((out / "shots").glob("shot-001-a*.mp4"))
@@ -187,7 +187,7 @@ def test_seam_qa_reports_numbers(tmp_path: Path) -> None:
     path = tmp_path / "shots.json"
     path.write_text(json.dumps(board), encoding="utf-8")
     out = tmp_path / "run"
-    manifest, code = produce(path, out, backend_name="mock", unload_ollama=False, no_audio=True)
+    manifest, code = produce(path, out, backend_name="mock", unload_ollama=False, no_audio=True, allow_t2v_fallback=True)
     assert code == 0, manifest
     segs = [out / s["output"] for s in manifest["scenes"]["shot-001"]["segments"]]
     report = evaluate_scene_joins(segs)
@@ -209,7 +209,7 @@ def test_assemble_places_joined_scene_on_combined_slot(tmp_path: Path) -> None:
     path = tmp_path / "shots.json"
     path.write_text(json.dumps(board), encoding="utf-8")
     out = tmp_path / "run"
-    manifest, code = produce(path, out, backend_name="mock", unload_ollama=False, no_audio=True)
+    manifest, code = produce(path, out, backend_name="mock", unload_ollama=False, no_audio=True, allow_t2v_fallback=True)
     assert code == 0, manifest
     clips = {
         "shot-001": out / manifest["selected_clips"]["shot-001"]["output"],

@@ -393,6 +393,9 @@ def load_state(
             qa_warnings = list((latest or {}).get("warnings") or (stats or {}).get("warnings") or [])
             if qa_warnings:
                 item["qa_warnings"] = qa_warnings
+            fallback = (latest or {}).get("model_fallback")
+            if isinstance(fallback, dict) and fallback:
+                item["model_fallback"] = fallback
             if item["status"] != "reused":
                 item["render_s"] = _render_seconds(
                     shot_attempts,

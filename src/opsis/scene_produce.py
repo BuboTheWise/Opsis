@@ -212,6 +212,9 @@ def render_chained_scene(
                 rendered = engine.render_shot(shot, tmp, attempt, board)
             except Exception:
                 raise
+            from opsis.keyframes import note_missing_keyframe_fallback
+
+            note_missing_keyframe_fallback(shot, quality)
             if shot.get("_attachment_notes"):
                 attachment_log[scene_id] = dict(shot["_attachment_notes"])
 
@@ -289,6 +292,9 @@ def render_chained_scene(
                 "model": segment_model,
                 "model_type": None,
             }
+            fallback = (shot.get("_attachment_notes") or {}).get("model_fallback")
+            if fallback:
+                record["model_fallback"] = fallback
             try:
                 from opsis.backends import wangp_model_type_for
 

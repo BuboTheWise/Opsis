@@ -38,6 +38,14 @@ def _board(tmp_path: Path) -> Path:
     }
     path = tmp_path / "shots.json"
     path.write_text(json.dumps(board), encoding="utf-8")
+    keys = tmp_path / "keyframes"
+    keys.mkdir()
+    keys.joinpath("shot-001.png").write_bytes(
+        bytes.fromhex(
+            "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+            "0000000d4944415478da63fcffff3f0300050001a5f645400000000049454e44ae426082"
+        )
+    )
     return path
 
 

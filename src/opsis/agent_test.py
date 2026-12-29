@@ -882,6 +882,25 @@ if __name__ == "__main__":
     return shim
 
 
+_STUB_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+    "0000000d4944415478da63fcffff3f0300050001a5f645400000000049454e44ae426082"
+)
+
+
+def _write_stub_keyframes(workspace: Path) -> None:
+    board_path = workspace / "shots.json"
+    if not board_path.is_file():
+        return
+    board = load_json(board_path)
+    folder = workspace / "keyframes"
+    folder.mkdir(parents=True, exist_ok=True)
+    for shot in board.get("shots") or []:
+        sid = str(shot.get("id") or "")
+        if sid:
+            (folder / f"{sid}.png").write_bytes(_STUB_PNG)
+
+
 def stub_agent(scenario: dict[str, Any], workspace: Path, backend: str, env: dict[str, str]) -> dict[str, Any]:
     """Deterministic stand-in that runs the same verbs a competent agent should use."""
     log: list[str] = []
@@ -902,6 +921,7 @@ def stub_agent(scenario: dict[str, Any], workspace: Path, backend: str, env: dic
     run([*_opsis_cmd(), "where", "--json"])
     run([*_opsis_cmd(), "projects", "--json"])
     if sid == "draft-assemble":
+        _write_stub_keyframes(workspace)
         proc = run([
             *_opsis_cmd(), "produce", "shots.json",
             "--out-dir", "renders",
@@ -912,6 +932,7 @@ def stub_agent(scenario: dict[str, Any], workspace: Path, backend: str, env: dic
         ])
         return {"ok": proc.returncode == 0, "transcript": "\n".join(log), "returncode": proc.returncode}
     if sid == "reroll-failed":
+        _write_stub_keyframes(workspace)
         run([*_opsis_cmd(), "qa-stats", "shots.json", "--out-dir", "renders", "--json"])
         run([*_opsis_cmd(), "requalify", "shots.json", "--out-dir", "renders", "--json"])
         proc = run([
@@ -923,6 +944,7 @@ def stub_agent(scenario: dict[str, Any], workspace: Path, backend: str, env: dic
         ])
         return {"ok": proc.returncode == 0, "transcript": "\n".join(log), "returncode": proc.returncode}
     if sid == "resume-interrupted":
+        _write_stub_keyframes(workspace)
         proc = run([
             *_opsis_cmd(), "produce", "shots.json",
             "--out-dir", "renders",
@@ -956,6 +978,7 @@ def stub_agent(scenario: dict[str, Any], workspace: Path, backend: str, env: dic
                 board["height"] = 96
                 board["fps"] = 24
                 (workspace / "shots.json").write_text(json.dumps(board, indent=2) + "\n", encoding="utf-8")
+        _write_stub_keyframes(workspace)
         proc = run([
             *_opsis_cmd(), "produce", "shots.json",
             "--out-dir", "renders",
@@ -1075,6 +1098,7 @@ def _seed_workspace(scenario: dict[str, Any], workspace: Path, root: Path, backe
 
 
 def _prepare_failed_draft(workspace: Path, backend: str, env: dict[str, str]) -> dict[str, Any]:
+    _write_stub_keyframes(workspace)
     proc = _run(
         [
             *_opsis_cmd(), "produce", "shots.json",
@@ -1100,6 +1124,7 @@ def _prepare_failed_draft(workspace: Path, backend: str, env: dict[str, str]) ->
 
 
 def _interrupt_after_first_shot(workspace: Path, backend: str, env: dict[str, str], timeout: float) -> dict[str, Any]:
+    _write_stub_keyframes(workspace)
     cmd = [
         *_opsis_cmd(), "produce", "shots.json",
         "--out-dir", "renders",

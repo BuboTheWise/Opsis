@@ -161,7 +161,7 @@ def test_requalify_promotes_failed_low_motion_without_rerender(tmp_path: Path) -
 def test_requalify_cli_and_passed_shots_untouched(tmp_path: Path, capsys) -> None:
     shots = _board(tmp_path)
     out = tmp_path / "renders"
-    produce(shots, out, backend_name="mock", max_attempts=1, unload_ollama=False)
+    produce(shots, out, backend_name="mock", max_attempts=1, unload_ollama=False, allow_t2v_fallback=True)
     passed = (out / "shots" / "shot-001-a1.mp4").read_bytes()
     code = main(["requalify", str(shots), "--out-dir", str(out), "--json"])
     payload = json.loads(capsys.readouterr().out)
@@ -202,7 +202,7 @@ def test_fresh_produce_does_not_reuse_stale_attempt_file(tmp_path: Path) -> None
     # Different preset: longer, 16 fps, more frames than this 2 s / 24 fps mock request.
     _clip(stale, MOVE, fps=16, duration=5.0)
     stale_bytes = stale.read_bytes()
-    manifest, code = produce(shots, out, backend_name="mock", max_attempts=1, unload_ollama=False)
+    manifest, code = produce(shots, out, backend_name="mock", max_attempts=1, unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0, manifest
     assert stale.read_bytes() == stale_bytes
     chosen = manifest["selected_clips"]["shot-001"]["output"]

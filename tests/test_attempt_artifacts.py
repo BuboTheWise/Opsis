@@ -55,7 +55,7 @@ def _clip(path: Path, *, fps: int, duration: float) -> Path:
 def test_resume_does_not_reuse_clip_from_another_preset(tmp_path: Path) -> None:
     shots = _board(tmp_path)
     out = tmp_path / "renders"
-    manifest, code = produce(shots, out, backend_name="mock", max_attempts=1, unload_ollama=False)
+    manifest, code = produce(shots, out, backend_name="mock", max_attempts=1, unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0
     clip = out / "shots" / "shot-001-a1.mp4"
     _clip(clip, fps=16, duration=5.0)

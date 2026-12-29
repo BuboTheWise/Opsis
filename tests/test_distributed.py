@@ -135,6 +135,7 @@ def test_sharded_produce_and_combine(tmp_path, capsys):
             "produce", str(board), "--out-dir", str(out), "--backend", "mock",
             "--profile", "bc250-16g", "--allow-5b-fallback",
             "--shard", f"{k}/2", "--no-unload-ollama", "--json",
+            "--allow-t2v-fallback",
         ])
         assert code == 0
         assert f"shard {k}/2 complete (2 shots)" in capsys.readouterr().err
@@ -168,6 +169,7 @@ def test_capable_only_produce_skips_heavy_shots(tmp_path):
     assert main([
         "produce", str(board), "--out-dir", str(out), "--backend", "mock",
         "--profile", "bc250-16g", "--capable-only", "--no-unload-ollama", "--json",
+        "--allow-t2v-fallback",
     ]) == 0
     manifest = read(out / "manifest.json")
     assert manifest["capability_skipped"] == ["shot-004"]
@@ -379,6 +381,7 @@ def test_multi_gpu_produce_spawns_parallel_workers(tmp_path, monkeypatch):
     assert main([
         "produce", str(board), "--out-dir", str(out), "--backend", "mock",
         "--profile", "nvidia-24g", "--gpus", "0,1", "--no-unload-ollama", "--json",
+        "--allow-t2v-fallback",
     ]) == 0
     assert len(spawned) == 2
     assert [cmd[cmd.index("--gpu") + 1] for cmd, _, _ in spawned] == ["0", "1"]
@@ -396,6 +399,7 @@ def test_multi_gpu_produce_spawns_parallel_workers(tmp_path, monkeypatch):
     assert main([
         "produce", str(board), "--out-dir", str(out), "--gpus", "0,1",
         "--resume", "--no-unload-ollama", "--json",
+        "--allow-t2v-fallback",
     ]) == 0
     receipts = [read(p) for p in (out / ".multi-gpu-queue" / "done").glob("*.json")]
     assert len(receipts) == 4 and all(r.get("reused") for r in receipts)

@@ -15,7 +15,7 @@ from opsis.provenance import safe_relpath
 from opsis.doctor import format_doctor, run_doctor
 from opsis.hardware import HardwareError, format_profiles, profiles_report
 from opsis.qa import collect_qa_stats, evaluate_shot, format_qa_stats, set_qa_cli_overrides
-from opsis.qa_loop import ShotSelectionError, produce, resolve_shot_id
+from opsis.qa_loop import MissingKeyframeError, ShotSelectionError, produce, resolve_shot_id
 from opsis.schema import SchemaError, load_json, validate_job, validate_storyboard
 from opsis.personas import PersonaError, import_persona, list_personas, public_persona, pull_persona, resolve_persona
 from opsis.storyboard import build_storyboard
@@ -85,6 +85,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             ollama_url=args.ollama_url,
             profile=args.profile,
             gpu=args.gpu,
+            storyboard=getattr(args, "storyboard", None),
         )
     except HardwareError as exc:
         payload = {"ok": False, "error": str(exc), "next_actions": ["Run opsis profiles to list profiles and detected GPUs."]}
@@ -459,6 +460,16 @@ def cmd_produce(args: argparse.Namespace) -> int:
 
             if args.rerender is not None and (args.test is not None or args.shots):
                 raise ShotSelectionError("--rerender cannot be used together with --test or --shots")
+            if not getattr(args, "allow_t2v_fallback", False):
+                from opsis.keyframes import missing_keyframe_error, missing_keyframe_ids
+                from opsis.storyboard import prepare_board
+
+                board_path = Path(storyboard)
+                board = validate_storyboard(load_json(board_path))
+                board, _ = prepare_board(board, storyboard_dir=board_path.resolve().parent)
+                missing = missing_keyframe_ids(board, board_path.resolve().parent)
+                if missing:
+                    raise MissingKeyframeError(missing_keyframe_error(board_path, missing))
             manifest, code = run_multi_gpu(
                 storyboard,
                 resolved_out_dir,
@@ -509,6 +520,7 @@ def cmd_produce(args: argparse.Namespace) -> int:
                 capable_only=args.capable_only,
                 allow_5b_fallback=args.allow_5b_fallback,
                 pilot=bool(getattr(args, "pilot", False)),
+                allow_t2v_fallback=bool(getattr(args, "allow_t2v_fallback", False)),
             )
     except HardwareError as exc:
         payload = {"ok": False, "error": str(exc), "next_actions": ["Run opsis profiles and pass a detected --gpu index."]}
@@ -521,6 +533,9 @@ def cmd_produce(args: argparse.Namespace) -> int:
     except ShotSelectionError as exc:
         payload = {"ok": False, "error": str(exc), "next_actions": ["Pass --test N or known shot ids with --shots."]}
         _print(payload, args.json)
+        return 2
+    except MissingKeyframeError as exc:
+        _print(exc.payload, args.json)
         return 2
     except (SchemaError, ValueError, OSError, json.JSONDecodeError) as exc:
         payload = {"ok": False, "error": str(exc), "next_actions": ["Validate the storyboard or job JSON and rerun opsis produce."]}
@@ -1142,6 +1157,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ollama-url")
     p.add_argument("--profile", default=None)
     p.add_argument("--gpu", default=None)
+    p.add_argument("--storyboard", default=None, help="Storyboard to check for missing i2v keyframes")
     p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser("bootstrap", help="Run the bootstrap installer")
@@ -1276,6 +1292,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--yes",
         action="store_true",
         help="After a successful --pilot, continue the rest of the storyboard without prompting",
+    )
+    p.add_argument(
+        "--allow-t2v-fallback",
+        action="store_true",
+        help="Render i2v shots that have no keyframe by falling back to text-to-video",
     )
     p.add_argument("--json", action="store_true")
     p.add_argument("--progress-jsonl", default=None, help="Write ui-event/1 NDJSON progress to this file")

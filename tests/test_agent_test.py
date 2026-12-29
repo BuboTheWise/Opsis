@@ -45,7 +45,7 @@ def test_grader_accepts_mock_produce(tmp_path: Path) -> None:
     shots.write_text((root / "agent-tests" / "fixtures" / "two-shot.json").read_text(encoding="utf-8"), encoding="utf-8")
     write_tone(tmp_path / "tone.wav", duration_s=10.0)
     out = tmp_path / "renders"
-    manifest, code = produce(shots, out, backend_name="mock", audio=tmp_path / "tone.wav", unload_ollama=False, quality="draft")
+    manifest, code = produce(shots, out, backend_name="mock", audio=tmp_path / "tone.wav", unload_ollama=False, quality="draft", allow_t2v_fallback=True)
     assert code == 0
     assert manifest["status"] == "passed"
     expected = load_expected("draft-assemble")

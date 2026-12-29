@@ -82,6 +82,7 @@ def test_black_continuation_switches_to_last_frame(tmp_path: Path) -> None:
     manifest, code = produce(
         path, out, backend=VideoMock(), backend_name="mock",
         max_attempts=3, unload_ollama=False, no_audio=True, quality="draft",
+        allow_t2v_fallback=True,
     )
     assert code == 0, manifest
     attempts = [a for a in manifest["attempts"] if a.get("shot_id") == "shot-001" and a.get("segment") == 2]
@@ -128,7 +129,7 @@ def test_pilot_renders_first_chained_scene_only(tmp_path: Path) -> None:
     out = tmp_path / "run"
     manifest, code = produce(
         path, out, backend_name="mock", unload_ollama=False, no_audio=True,
-        quality="draft", pilot=True,
+        quality="draft", pilot=True, allow_t2v_fallback=True,
     )
     assert code == 0, manifest
     assert manifest["preview"]["mode"] == "pilot"
@@ -137,7 +138,7 @@ def test_pilot_renders_first_chained_scene_only(tmp_path: Path) -> None:
     assert "shot-003" not in (manifest.get("selected_clips") or {})
     assert manifest["pilot"]["scene_id"] == "shot-001"
     assert manifest["pilot"]["projected_full_run_s"] is not None
-    code = main(["produce", str(path), "--out-dir", str(tmp_path / "cli"), "--backend", "mock", "--no-audio", "--quality", "draft", "--pilot", "--json"])
+    code = main(["produce", str(path), "--out-dir", str(tmp_path / "cli"), "--backend", "mock", "--no-audio", "--quality", "draft", "--pilot", "--json", "--allow-t2v-fallback"])
     assert code == 0
     cli_manifest = json.loads((tmp_path / "cli" / "manifest.json").read_text())
     assert cli_manifest["preview"]["mode"] == "pilot"
