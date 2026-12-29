@@ -89,6 +89,47 @@ def _disk_estimate(root: Path) -> dict[str, Any]:
     return disk
 
 
+def _module_available(name: str) -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec(name) is not None
+
+
+def _weights_cached(repo_id: str) -> bool:
+    slug = "models--" + repo_id.replace("/", "--")
+    roots = []
+    hf_home = os.environ.get("HF_HOME", "").strip()
+    if hf_home:
+        roots.append(Path(hf_home) / "hub")
+    roots.append(Path.home() / ".cache" / "huggingface" / "hub")
+    for root in roots:
+        folder = root / slug
+        if folder.is_dir() and any(folder.rglob("*")):
+            return True
+    return False
+
+
+def _prop_qa_check() -> dict[str, Any]:
+    from opsis.prop_qa import DINO_WEIGHTS, OWL_WEIGHTS
+
+    packages = {
+        "torch": _module_available("torch"),
+        "transformers": _module_available("transformers"),
+        "PIL": _module_available("PIL"),
+    }
+    weights = {
+        "owlv2": _weights_cached(OWL_WEIGHTS),
+        "dinov2": _weights_cached(DINO_WEIGHTS),
+    }
+    ok = all(packages.values()) and all(weights.values())
+    return {
+        "ok": ok,
+        "packages": packages,
+        "weights": weights,
+        "fix": None if ok else "Install the prop-qa extra and download OWLv2/DINOv2 weights (see docs/RUNBOOK.md).",
+    }
+
+
 def run_doctor(
     install_dir: str | Path | None = None,
     ollama_url: str | None = None,
@@ -173,6 +214,12 @@ def run_doctor(
     key_check = checks.get("keyframes") or {}
     if key_check and not key_check.get("ok"):
         warnings.append(str(key_check.get("fix") or "i2v shots are missing keyframes."))
+    checks["prop_qa"] = _prop_qa_check()
+    if not checks["prop_qa"]["ok"]:
+        warnings.append(
+            "Prop QA unavailable: install the prop-qa extra and download OWLv2/DINOv2 weights "
+            "(see docs/RUNBOOK.md). Keyframes still render without prop checks."
+        )
     return {
         "ok": required_ok and bool(hardware.get("ok", True)),
         "checks": checks,
@@ -191,7 +238,10 @@ def format_doctor(report: dict[str, Any]) -> str:
         f"{'check':<12} {'status':<6} hint",
     ]
     for name, check in report["checks"].items():
-        status = "PASS" if check.get("ok") else "FAIL"
+        if name == "prop_qa":
+            status = "PASS" if check.get("ok") else "WARN"
+        else:
+            status = "PASS" if check.get("ok") else "FAIL"
         hint = check.get("fix") or check.get("note") or ""
         if name == "ollama" and check.get("loaded_models"):
             hint = "loaded: " + ", ".join(str(x) for x in check.get("loaded_models") or [])
