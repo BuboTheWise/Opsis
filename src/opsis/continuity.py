@@ -435,6 +435,108 @@ def lint_storyboard(board: dict[str, Any], *, storyboard_dir: str | Path | None 
     return errors
 
 
+PROP_LIMIT_ROWS = (
+    {
+        "id": "#22",
+        "capability": "moving props",
+        "reliability": "sometimes",
+        "workaround": "Hold the prop still and move the camera, or cut on the action.",
+        "pattern": re.compile(r"\b(swings?|waves?|throws?|tosses|spins?|twirls?|brandish\w*)\b", re.IGNORECASE),
+    },
+    {
+        "id": "#23",
+        "capability": "brief occlusion",
+        "reliability": "sometimes",
+        "workaround": "Keep the prop visible, or cut on the action and show it again in the next shot.",
+        "pattern": re.compile(
+            r"behind (his|her|their|the) back|\b(hides?|hidden|covers?|pockets?)\b|out of (frame|sight|view)",
+            re.IGNORECASE,
+        ),
+    },
+    {
+        "id": "N1",
+        "capability": "fine markings or small text while moving",
+        "reliability": "not yet",
+        "workaround": "Insert a static close-up of the prop.",
+        "pattern": re.compile(r"\b(engraving|inscription|markings?|logo|lettering)\b", re.IGNORECASE),
+        "needs_motion": True,
+    },
+    {
+        "id": "N2",
+        "capability": "two-handed manipulation",
+        "reliability": "not yet",
+        "workaround": "Cut on the action; show the before state and the after state in separate shots.",
+        "pattern": re.compile(
+            r"\b(cuts?|cutting|slices?|carves?|sheath(?:es|ing)?|unsheath\w*|ties?|unscrews?)\b|draws? the (knife|blade)",
+            re.IGNORECASE,
+        ),
+    },
+    {
+        "id": "N3",
+        "capability": "prop handoffs between people",
+        "reliability": "not yet",
+        "workaround": "Cut on the action; show the giver holding it, then the receiver holding it.",
+        "pattern": re.compile(
+            r"hands? (it|the \w+) to|passes (it|the \w+) to|gives (it|the \w+) to",
+            re.IGNORECASE,
+        ),
+    },
+)
+
+
+def _hero_prop_ids(shot: dict[str, Any], bible: dict[str, Any]) -> list[str]:
+    props_map = bible.get("props") if isinstance(bible.get("props"), dict) else {}
+    found: list[str] = []
+    for item in shot.get("props") or []:
+        if not isinstance(item, dict):
+            continue
+        prop_id = str(item.get("id") or "")
+        prop = props_map.get(prop_id) if isinstance(props_map.get(prop_id), dict) else {}
+        role = item.get("role") if item.get("role") in {"hero", "supporting", "background"} else prop.get("tier")
+        if role == "hero" and prop_id:
+            found.append(prop_id)
+    return found
+
+
+def prop_limit_advisories(board: dict[str, Any], *, storyboard_dir: str | Path | None = None) -> list[str]:
+    """Warn-only advisories for hero-prop shots that ask for unreliable actions."""
+    bible: dict[str, Any] = {"props": {}}
+    if storyboard_dir is not None:
+        raw = load_props_bible(board, Path(storyboard_dir))
+        if raw:
+            from opsis.schema import load_props_bible_doc
+
+            try:
+                bible, _warnings = load_props_bible_doc(raw)
+            except Exception:  # noqa: BLE001
+                bible = {"props": {}}
+    advisories: list[str] = []
+    motion = PROP_LIMIT_ROWS[0]["pattern"]
+    for shot in board.get("shots") or []:
+        if not isinstance(shot, dict):
+            continue
+        hero_ids = _hero_prop_ids(shot, bible)
+        if not hero_ids:
+            continue
+        text = _text(shot, "keyframe_prompt", "motion_prompt", "acting_beats")
+        sid = str(shot.get("id") or "?")
+        for row in PROP_LIMIT_ROWS:
+            matched = bool(row["pattern"].search(text))
+            if row.get("needs_motion") and not motion.search(text):
+                matched = False
+            if row["id"] == "N3" and isinstance(shot.get("prop_handoff"), dict):
+                matched = True
+            if not matched:
+                continue
+            for prop_id in hero_ids:
+                advisories.append(
+                    f"{sid}: warning: hero prop {prop_id} asks for {row['capability']} "
+                    f"(docs/PROP-LIMITS.md row {row['id']}, {row['reliability']}). "
+                    f"Suggested workaround: {row['workaround']}"
+                )
+    return advisories
+
+
 def lint_warnings(board: dict[str, Any], *, storyboard_dir: str | Path | None = None) -> list[str]:
     """Deprecation warnings for legacy prop flags. These are not lint errors."""
     del storyboard_dir

@@ -342,7 +342,10 @@ def cmd_lint(args: argparse.Namespace) -> int:
         return 2
     storyboard_dir = Path(args.storyboard).expanduser().resolve().parent
     errors = lint_storyboard(board, storyboard_dir=storyboard_dir)
+    from opsis.continuity import prop_limit_advisories
+
     warnings_found = lint_warnings(board, storyboard_dir=storyboard_dir)
+    warnings_found.extend(prop_limit_advisories(board, storyboard_dir=storyboard_dir))
     lines = list(errors)
     lines.extend(f"warning: {item}" for item in warnings_found)
     if not lines:
