@@ -15,6 +15,7 @@ dependencies = []
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 tui = ["textual>=0.86,<9"]
+prop-qa = ["torch", "transformers", "pillow"]
 
 [project.scripts]
 opsis = "opsis.cli:main"
