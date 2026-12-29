@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opsis"
-version = "0.1.1"
+version = "0.1.2"
 description = "Local-first AI video studio and WanGP/Wan 2.2 orchestrator for 24 GB GPUs"
 readme = "README.md"
 license = { text = "MIT" }
@@ -27,7 +27,7 @@ Homepage = "https://github.com/BuboTheWise/Opsis"
 where = ["src"]
 
 [tool.setuptools.package-data]
-opsis = ["data/*.json", "data/personas/*/*"]
+opsis = ["data/*.json", "data/personas/*/*", "data/personas/*/*/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -606,9 +606,16 @@ def prop_limit_advisories(board: dict[str, Any], *, storyboard_dir: str | Path |
 
 def lint_warnings(board: dict[str, Any], *, storyboard_dir: str | Path | None = None) -> list[str]:
     """Deprecation warnings for legacy prop flags. These are not lint errors."""
-    del storyboard_dir
     found: list[str] = []
     for shot in board.get("shots") or []:
         if isinstance(shot, dict) and _legacy_prop_flags(shot):
             found.append(f"{shot.get('id')}: {LEGACY_PROP_WARNING}")
+    from opsis.persona_direction import mood_adjective_warnings, preset_name, resolve_direction
+
+    found.extend(mood_adjective_warnings(board))
+    if preset_name(board):
+        try:
+            resolve_direction(board, storyboard_dir=storyboard_dir)
+        except (OSError, ValueError) as exc:
+            found.append(f"persona_direction: warning: {exc}")
     return found

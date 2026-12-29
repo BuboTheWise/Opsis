@@ -138,9 +138,35 @@ def validate_storyboard(doc: Any) -> dict[str, Any]:
             isinstance(beats, str) or (isinstance(beats, list) and all(isinstance(b, str) for b in beats))
         ):
             errors.append(f"shot {label} acting_beats must be a string or a list of strings")
+        if "beat" in shot and shot["beat"] is not None and not (
+            isinstance(shot["beat"], str) or (isinstance(shot["beat"], int) and not isinstance(shot["beat"], bool))
+        ):
+            errors.append(f"shot {label} beat must be a string or an integer index")
     for key in ("persona", "look", "wardrobe", "vocal_stem", "negative_prompt", "negative_prompt_default"):
         if key in doc and doc[key] is not None and not isinstance(doc[key], str):
             errors.append(f"{key} must be a string")
+    direction = doc.get("persona_direction")
+    if direction is not None:
+        from opsis.persona_direction import PRESET_RE
+
+        if isinstance(direction, str):
+            if not PRESET_RE.match(direction.strip()):
+                errors.append("persona_direction must be a preset name such as persona/preset, or an object")
+        elif not isinstance(direction, dict):
+            errors.append("persona_direction must be a preset name or an object with baseline and beats")
+        else:
+            preset = direction.get("preset")
+            if preset is not None and (not isinstance(preset, str) or not PRESET_RE.match(preset.strip())):
+                errors.append("persona_direction.preset must be a name such as persona/preset")
+            if preset is None:
+                baseline = direction.get("baseline")
+                if not isinstance(baseline, str) or not baseline.strip():
+                    errors.append("persona_direction.baseline must be a non-empty string")
+                beats = direction.get("beats")
+                if not isinstance(beats, list) or not beats or not all(isinstance(item, str) and item.strip() for item in beats):
+                    errors.append("persona_direction.beats must be a non-empty list of action phrases")
+            if "closer" in direction and direction["closer"] is not None and not isinstance(direction["closer"], str):
+                errors.append("persona_direction.closer must be a string")
     custom = doc.get("custom_looks")
     if custom is not None:
         if not isinstance(custom, dict):

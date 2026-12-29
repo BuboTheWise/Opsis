@@ -1,6 +1,6 @@
 ---
 name: opsis
-min_cli_version: 0.1.1
+min_cli_version: 0.1.2
 description: Drive the Opsis local video CLI (where, projects, doctor, status, clean, profiles, storyboard, keyframes, contact-sheet, qa, produce, assemble). Bootstrap autodetects NVIDIA, discrete AMD ROCm, and BC-250 GPUs, with --profile and --gpu overrides.
 ---
 
@@ -96,9 +96,10 @@ Wan 2.2 frames are counted at 16 fps so a 5–8 s shot fits one 129-frame window
 3. Change the default wardrobe with `--look <name>`. A shot's own `look` or `wardrobe` still wins, so a hero sequence keeps its outfit.
 4. `"persona": null` on a shot means the persona is not in that shot.
 5. `acting_beats` on a shot is a short list of micro-acting directions (gaze, eyebrow, head tilt, pause). Opsis appends them to the prompt.
-6. Read `manifest.json`: `personas` shows whether the persona was found, and `attachments` shows which `image_start` and `audio_guide` each shot got. If `personas` says not found, run `opsis persona pull <name>` and rerun.
-7. Lip-sync shots need the vocal stem at the storyboard `vocal_stem` path, or `--audio <master>`. Opsis slices it per shot.
-8. Burn lyric subtitles only when asked: add `--burn-lyrics` to `opsis produce` or `opsis assemble`.
+6. Optional storyboard `persona_direction` opts into a named preset such as `claudia/composed-play`, or holds a short `baseline` and a list of action `beats`. On each persona shot that shows a face or body, Opsis appends the baseline and one beat to the keyframe prompt and the video prompt, without repeating a beat inside a scene. Set `"beat": "closer"` on the final face shot to use the preset closer. Write actions, not mood adjectives. `opsis lint` warns when a prompt uses sultry, seductive, sexy, dry, knowing, deadpan, or mock innocence.
+7. Read `manifest.json`: `personas` shows whether the persona was found, and `attachments` shows which `image_start` and `audio_guide` each shot got. If `personas` says not found, run `opsis persona pull <name>` and rerun.
+8. Lip-sync shots need the vocal stem at the storyboard `vocal_stem` path, or `--audio <master>`. Opsis slices it per shot.
+9. Burn lyric subtitles only when asked: add `--burn-lyrics` to `opsis produce` or `opsis assemble`.
 
 ## VRAM
 

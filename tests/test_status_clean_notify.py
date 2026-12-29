@@ -105,6 +105,6 @@ def test_where_reports_cli_version(tmp_path: Path, monkeypatch, capsys) -> None:
     payload = json.loads(capsys.readouterr().out)
     assert code == 0
     assert payload["cli_version"]
-    assert payload["skill_min_cli_version"] == "0.1.1"
+    assert payload["skill_min_cli_version"] == "0.1.2"
     report = check_cli_version(Path(__file__).resolve().parent.parent)
     assert report["ok"] is True

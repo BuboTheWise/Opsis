@@ -38,6 +38,16 @@ Check that every `prop_images` path exists relative to the directory that contai
 opsis keyframes shots.json --backend wangp-cli --test 3
 ```
 
+A storyboard can opt into a named persona direction:
+
+```json
+"persona_direction": "claudia/composed-play"
+```
+
+The preset lives in `src/opsis/data/personas/claudia/directions/composed-play.json`. It keeps her still and easy, puts the play in small face beats, and includes a `closer` sequence. Assign that closer on the final face shot with `"beat": "closer"`. An inline `persona_direction` object with `baseline` and `beats` still works.
+
+Opsis appends the baseline, the guardrails, and one beat to the keyframe prompt and the video prompt of each persona shot that shows a face or body. The same beat is not reused inside a scene. Hands-only shots stay unchanged. Write beats as actions. Do not stack mood adjectives such as sultry, seductive, sexy, dry, knowing, deadpan, or mock innocence; `opsis lint` warns when a prompt does. After changing the direction, regenerate the affected keyframes with `--shots` and `--overwrite`. Existing stills are otherwise kept.
+
 Generate all missing keyframes:
 
 ```fish
