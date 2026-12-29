@@ -116,6 +116,21 @@ def validate_storyboard(doc: Any) -> dict[str, Any]:
             or (isinstance(shot["prop_grips"], list) and all(isinstance(x, str) for x in shot["prop_grips"]))
         ):
             errors.append(f"shot {label} prop_grips must be a string or a list of strings")
+        if "props" in shot and shot["props"] is not None:
+            declared = shot["props"]
+            if not isinstance(declared, list):
+                errors.append(f"shot {label} props must be a list")
+            else:
+                for item in declared:
+                    if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item.get("id").strip():
+                        errors.append(f"shot {label} props entries must be objects with a non-empty id")
+                        continue
+                    if "state" in item and item["state"] is not None and not isinstance(item["state"], str):
+                        errors.append(f"shot {label} props state must be a string")
+                    if "placement" in item and item["placement"] is not None and not isinstance(item["placement"], str):
+                        errors.append(f"shot {label} props placement must be a string")
+                    if "role" in item and item["role"] is not None and item["role"] not in PROP_TIERS:
+                        errors.append(f"shot {label} props role must be one of {sorted(PROP_TIERS)}")
         beats = shot.get("acting_beats")
         if beats is not None and not (
             isinstance(beats, str) or (isinstance(beats, list) and all(isinstance(b, str) for b in beats))

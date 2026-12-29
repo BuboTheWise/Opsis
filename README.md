@@ -104,6 +104,14 @@ Add `prop_images` to a shot to keep an object consistent across keyframes:
 
 Paths are relative to the directory containing `shots.json`. Absolute paths are accepted. The current working directory is not used, so the same storyboard resolves from a TUI job, a detached worker, or another folder. A single path string is also accepted. The persona's single portrait (or its face sheet as a fallback) is the first reference image, followed by the prop images in order. Any shot with reference images uses the image-editing model. If a requested prop image is missing, that shot fails and the manifest records the missing filename.
 
+A shot may also declare bible props:
+
+```json
+{"id": "shot-002", "props": [{"id": "lantern", "state": "resting", "role": "supporting"}]}
+```
+
+`opsis lint` checks that each declared prop id and state exist in the props bible and that the active reference file exists beside that bible. Legacy `prop_images` still work.
+
 Use `opsis keyframes shots.json --test 3` to try the first three shots first.
 
 ### Step 4 — Surgical rerender or full production cut
