@@ -335,9 +335,13 @@ def load_state(
             item["segment_index"] = current if done < total else total
             item["segment_progress"] = f"seg {item['segment_index']}/{total}"
             item["scene_shot_ids"] = list(scene["shot_ids"])
+        key_records = (key_manifest or {}).get("keyframes") if key_manifest else None
+        key_rec = key_records.get(sid) if isinstance(key_records, dict) else None
+        if isinstance(key_rec, dict) and isinstance(key_rec.get("prop_qa"), dict):
+            item["prop_qa"] = key_rec["prop_qa"]
         if view_keyframes:
-            records = (key_manifest or {}).get("keyframes") if key_manifest else None
-            rec = records.get(sid) if isinstance(records, dict) else None
+            records = key_records
+            rec = key_rec
             skipped = set(str(x) for x in ((key_manifest or {}).get("skipped") or []))
             if isinstance(rec, dict):
                 status = rec.get("status")
@@ -505,6 +509,7 @@ def load_state(
     artifacts = {
         "manifest": _abs(active_manifest_path) if active_manifest_path.is_file() else None,
         "contact_sheet": contact,
+        "prop_review": _abs(project_dir / "keyframes" / "prop-review.png") if (project_dir / "keyframes" / "prop-review.png").is_file() else None,
         "final": _abs(final) if final.is_file() else None,
         "review": contact,
         "history": [],

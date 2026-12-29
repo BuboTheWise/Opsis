@@ -429,7 +429,7 @@ def test_inspect_shows_low_motion_warning(tmp_path: Path) -> None:
             await pilot.pause()
             inspector = _widget_text(app.query_one("#ui-inspect-pane"))
             table = app.query_one("#ui-items")
-            qa_cell = str(table.get_cell("shot-001", app._item_columns[-1]))
+            qa_cell = str(table.get_cell("shot-001", app._item_columns[-2]))
             assert "warn LOW_MOTION" in qa_cell
             assert "LOW_MOTION" in inspector
             assert "motion 0.58 low (warn below 0.80, frozen below 0.30)" in inspector
