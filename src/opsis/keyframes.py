@@ -134,6 +134,74 @@ def _ordinal(n: int) -> str:
     return {1: "first", 2: "second", 3: "third"}.get(n, f"{n}th")
 
 
+def _keyframe_prop_plan(
+    shot: dict[str, Any],
+    board: dict[str, Any],
+    storyboard_dir: str | Path | None,
+) -> tuple[list[dict[str, Any]], list[Path], list[str], list[str], list[str]]:
+    """Return declared prop refs, legacy paths, dropped ids, notes, and negatives."""
+    from opsis.continuity import (
+        _active_prop_state,
+        _prop_reference_path,
+        load_props_bible,
+        props_bible_path,
+    )
+    from opsis.schema import load_props_bible_doc
+
+    declared: list[dict[str, Any]] = []
+    negatives: list[str] = []
+    base = storyboard_base_dir(shot, storyboard_dir)
+    props = shot.get("props") if isinstance(shot.get("props"), list) else []
+    bible: dict[str, Any] = {}
+    bible_dir = Path(base) if base is not None else None
+    if props and base is not None:
+        raw = load_props_bible(board, Path(base))
+        if raw:
+            try:
+                bible, _warnings = load_props_bible_doc(raw)
+            except Exception:
+                bible = {"props": {}}
+        bible_file = props_bible_path(board, Path(base))
+        if bible_file is not None:
+            bible_dir = bible_file.resolve().parent
+    props_map = bible.get("props") if isinstance(bible.get("props"), dict) else {}
+    ranked: list[tuple[int, int, dict[str, Any]]] = []
+    for order, item in enumerate(props):
+        if not isinstance(item, dict):
+            continue
+        prop_id = str(item.get("id") or "")
+        prop = props_map.get(prop_id)
+        if not isinstance(prop, dict) or bible_dir is None:
+            continue
+        state_name = item.get("state") if isinstance(item.get("state"), str) else None
+        active_name, state = _active_prop_state(prop, state_name)
+        state = state or {}
+        rel = _prop_reference_path(prop, state)
+        if not rel:
+            continue
+        ref_path = Path(rel)
+        resolved = ref_path if ref_path.is_absolute() else bible_dir / ref_path
+        if not resolved.is_file():
+            continue
+        role = item.get("role") if item.get("role") in {"hero", "supporting", "background"} else prop.get("tier")
+        rank = 0 if role == "hero" else 1
+        if isinstance(state.get("negative_prompt"), str) and state["negative_prompt"].strip():
+            negatives.append(state["negative_prompt"].strip())
+        ranked.append((rank, order, {
+            "id": prop_id,
+            "name": str(prop.get("name") or prop_id),
+            "state": active_name,
+            "grip": state.get("grip"),
+            "path": resolved.resolve(),
+        }))
+    ranked.sort(key=lambda row: (row[0], row[1]))
+    declared = [row[2] for row in ranked]
+    declared_paths = {str(item["path"]) for item in declared}
+    legacy, _missing = resolve_prop_images(shot, storyboard_dir)
+    legacy_paths = [path for path in legacy if str(path) not in declared_paths]
+    return declared, legacy_paths, [], [], negatives
+
+
 def keyframe_settings(
     shot: dict[str, Any],
     board: dict[str, Any],
@@ -163,24 +231,36 @@ def keyframe_settings(
         or "cinematic scene"
     )
     motion = str(shot.get("motion_prompt") or "")
-    # Motion prompts often carry additional scene and wardrobe details.
+    keyframe_text = shot.get("keyframe_prompt")
     parts = [scene]
-    if motion and shot.get("keyframe_prompt") and motion.strip() != str(shot.get("keyframe_prompt")).strip():
-        parts.append(motion)
+    # A written keyframe prompt already carries the still. Append motion only
+    # when that still text is missing, so prop details stay visible.
+    if motion and not (isinstance(keyframe_text, str) and keyframe_text.strip()):
+        if motion.strip() != scene.strip():
+            parts.append(motion)
     parts.append("Photographic 35mm film still, one continuous full-frame scene with a detailed environment")
     parts.append(SINGLE_FRAME_PROMPT)
-    prop_paths, _ = resolve_prop_images(shot, storyboard_dir)
+    declared_refs, legacy_paths, dropped, prop_notes, prop_negatives = _keyframe_prop_plan(
+        shot, board, storyboard_dir
+    )
     refs: list[str] = []
     persona_refs: list[str] = []
     if persona and reference:
         refs.append(str(Path(reference).resolve()))
         persona_refs.append(refs[0])
     prop_positions: list[str] = []
-    for prop in prop_paths:
-        value = str(prop)
+    kept_props = 0
+    for item in declared_refs + [{"path": path, "legacy": True} for path in legacy_paths]:
+        if kept_props >= 2:
+            dropped.append(str(item.get("id") or Path(str(item["path"])).name))
+            continue
+        value = str(item["path"])
         if value not in refs:
             refs.append(value)
-        prop_positions.append(_ordinal(refs.index(value) + 1))
+        kept_props += 1
+        prop_positions.append(str(refs.index(value) + 1))
+        if not item.get("legacy"):
+            item["index"] = refs.index(value) + 1
     if (
         persona
         and reference
@@ -188,15 +268,17 @@ def keyframe_settings(
         and body_reference
         and Path(body_reference).is_file()
         and str(Path(body_reference).resolve()) not in refs
+        and len(refs) < 3
     ):
-        # Full-length shots also get the face-and-body sheet so her figure stays consistent.
-        # Explicit props come first so the first prop is the second image after the face sheet.
         body = str(Path(body_reference).resolve())
-        if not prop_paths or len(refs) < 3:
-            refs.append(body)
-            persona_refs.append(body)
+        refs.append(body)
+        persona_refs.append(body)
+    if dropped:
+        info = dict(shot.get("_opsis") or {})
+        info["prop_refs_dropped"] = dropped
+        shot["_opsis"] = info
     if persona:
-        if prop_paths and persona_refs:
+        if (declared_refs or legacy_paths) and persona_refs:
             parts.insert(
                 0,
                 "Create a new scene featuring the same person shown in the first reference image. "
@@ -210,21 +292,38 @@ def keyframe_settings(
                 "Use the reference only for the person's identity, face, and hair. "
                 "Show this person once, placed naturally inside the following scene",
             )
-    if prop_paths:
-        labels = [f"the {position} reference image" for position in dict.fromkeys(prop_positions)]
+    insert_at = 1 if persona else 0
+    for item in declared_refs:
+        if "index" not in item:
+            continue
+        state = item.get("state")
+        label = f"{item['name']} ({state})" if state else str(item["name"])
+        parts.insert(
+            insert_at,
+            f"Image {item['index']} shows {label}: match its silhouette and colors.",
+        )
+        insert_at += 1
+        grip = item.get("grip")
+        if isinstance(grip, str) and grip.strip() and grip.strip().lower() not in " ".join(parts).lower():
+            parts.append(grip.strip())
+    legacy_kept = [path for path in legacy_paths if str(path) in refs]
+    if legacy_kept:
+        labels = [f"the {_ordinal(refs.index(str(path)) + 1)} reference image" for path in legacy_kept]
         joined = labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
         noun = "prop" if len(labels) == 1 else "props"
         parts.insert(
-            1 if persona else 0,
+            insert_at,
             f"Match the exact design of the {noun} shown in {joined}, "
             "and place the prop naturally inside the new scene without copying the reference background",
         )
     prompt = _join_unique([" ".join(p.split()) for p in parts]) + "."
+    del prop_notes
     negative = merge_negative(
         shot.get("composed_negative_prompt")
         or shot.get("negative_prompt")
         or board.get("negative_prompt")
         or board.get("negative_prompt_default"),
+        *prop_negatives,
         ANTI_COLLAGE_NEGATIVE,
     )
     width, height = keyframe_resolution(board, profile)
@@ -791,6 +890,9 @@ def generate_keyframes(
                 }
                 if prop_paths:
                     records[sid]["prop_refs"] = [Path(p).name for p in prop_paths]
+                dropped = (shot.get("_opsis") or {}).get("prop_refs_dropped")
+                if dropped:
+                    records[sid]["prop_refs_dropped"] = list(dropped)
                 _record_location(storyboard_dir, sid, dest)
             else:
                 run_failed.append(sid)
