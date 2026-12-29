@@ -487,6 +487,133 @@ def render_tiles(tiles: list[Tile], out: str | Path, *, cols: int = 4, tile_widt
     return out
 
 
+def _badge_for(result: dict[str, Any] | None) -> tuple[str, tuple[int, int, int]]:
+    if not result:
+        return "SKIPPED", (120, 120, 120)
+    warnings = result.get("warnings") or []
+    reason = str(result.get("reason") or "")
+    status = str(result.get("status") or "")
+    if "PROP_SCALE_DRIFT" in warnings and status != "failed":
+        return "PROP_SCALE_DRIFT", (210, 170, 40)
+    if reason == "PROP_MISSING" or (status == "failed" and reason != "PROP_OFF_MODEL"):
+        return "PROP_MISSING", (180, 40, 40)
+    if reason == "PROP_OFF_MODEL":
+        return "PROP_OFF_MODEL", (180, 40, 40)
+    if status == "skipped" or reason == "PROP_QA_UNAVAILABLE":
+        return "SKIPPED", (120, 120, 120)
+    if status == "passed" or reason == "OK":
+        return "OK", (40, 150, 70)
+    return "SKIPPED", (120, 120, 120)
+
+
+def _paste(canvas: bytearray, canvas_w: int, frame: bytes, x: int, y: int, width: int, height: int) -> None:
+    for row in range(height):
+        src = row * width * 3
+        dst = ((y + row) * canvas_w + x) * 3
+        canvas[dst:dst + width * 3] = frame[src:src + width * 3]
+
+
+def _draw_box(buf: bytearray, width: int, height: int, bbox: list[Any], color: tuple[int, int, int]) -> None:
+    if len(bbox) < 4:
+        return
+    x0, y0, x1, y1 = (int(float(v)) for v in bbox[:4])
+    _rect(buf, width, height, x0, y0, max(1, x1 - x0), 2, color)
+    _rect(buf, width, height, x0, y1 - 2, max(1, x1 - x0), 2, color)
+    _rect(buf, width, height, x0, y0, 2, max(1, y1 - y0), color)
+    _rect(buf, width, height, x1 - 2, y0, 2, max(1, y1 - y0), color)
+
+
+def make_prop_review(out_dir: str | Path, board: dict[str, Any], manifest: dict[str, Any]) -> Path | None:
+    """Write prop-review.png: reference, boxed keyframe, crop, and status."""
+    out = Path(out_dir)
+    records = manifest.get("keyframes") if isinstance(manifest.get("keyframes"), dict) else {}
+    rows: list[tuple[str, str, Path | None, Path | None, dict[str, Any] | None]] = []
+    storyboard_dir = out.parent
+    bible_file = None
+    declared = board.get("props_bible")
+    if isinstance(declared, str) and declared.strip():
+        candidate = Path(declared)
+        bible_file = candidate if candidate.is_absolute() else storyboard_dir / candidate
+    if bible_file is None or not bible_file.is_file():
+        for candidate in (storyboard_dir / "props.json", storyboard_dir / "props" / "props.json"):
+            if candidate.is_file():
+                bible_file = candidate
+                break
+    bible_props: dict[str, Any] = {}
+    if bible_file is not None and bible_file.is_file():
+        try:
+            from opsis.schema import load_props_bible_doc
+
+            bible, _warnings = load_props_bible_doc(json.loads(bible_file.read_text(encoding="utf-8")))
+            bible_props = bible.get("props") if isinstance(bible.get("props"), dict) else {}
+        except Exception:  # noqa: BLE001
+            bible_props = {}
+    for shot in board.get("shots") or []:
+        if not isinstance(shot, dict):
+            continue
+        sid = str(shot.get("id") or "")
+        props = shot.get("props") if isinstance(shot.get("props"), list) else []
+        gate = (records.get(sid) or {}).get("prop_qa") if isinstance(records.get(sid), dict) else None
+        results = list((gate or {}).get("results") or []) if isinstance(gate, dict) else []
+        if not props and not results:
+            continue
+        by_id = {str(item.get("prop_id")): item for item in results if isinstance(item, dict)}
+        declared_ids = [str(item.get("id")) for item in props if isinstance(item, dict) and item.get("id")]
+        if not declared_ids:
+            declared_ids = list(by_id)
+        for prop_id in declared_ids:
+            prop = bible_props.get(prop_id) if isinstance(bible_props.get(prop_id), dict) else {}
+            ref = None
+            refs = prop.get("canonical_refs") if isinstance(prop.get("canonical_refs"), list) else []
+            if refs and bible_file is not None:
+                first = refs[0]
+                rel = first.get("path") if isinstance(first, dict) else first
+                if rel:
+                    path = Path(str(rel))
+                    ref = path if path.is_absolute() else bible_file.parent / path
+            keyframe = out / f"{sid}.png"
+            rows.append((sid, prop_id, ref if ref and ref.is_file() else None, keyframe if keyframe.is_file() else None, by_id.get(prop_id)))
+    if not rows:
+        return None
+    cell_w, cell_h, bar, gap = 160, 90, 22, 6
+    columns = 4
+    canvas_w = gap + columns * (cell_w + gap)
+    canvas_h = gap + len(rows) * (cell_h + bar + gap)
+    canvas = bytearray(bytes(BG) * (canvas_w * canvas_h))
+    for index, (sid, prop_id, ref, keyframe, result) in enumerate(rows):
+        y = gap + index * (cell_h + bar + gap)
+        ref_frame = _decode(Tile(prop_id, ref, "image"), cell_w, cell_h)
+        key_frame = bytearray(_decode(Tile(sid, keyframe, "image"), cell_w, cell_h))
+        bbox = (result or {}).get("bbox") if isinstance(result, dict) else None
+        if isinstance(bbox, list):
+            _draw_box(key_frame, cell_w, cell_h, bbox, (240, 210, 40))
+        crop_frame = bytes(key_frame)
+        badge, color = _badge_for(result if isinstance(result, dict) else None)
+        badge_frame = bytearray(bytes(color) * (cell_w * cell_h))
+        badge_scale = 1 if len(badge) > 12 else 2
+        _bitmap_text(badge_frame, cell_w, cell_h, 6, 36, badge, badge_scale)
+        frames = [ref_frame, bytes(key_frame), crop_frame, bytes(badge_frame)]
+        for col, frame in enumerate(frames):
+            x = gap + col * (cell_w + gap)
+            _paste(canvas, canvas_w, frame, x, y, cell_w, cell_h)
+        _bitmap_text(canvas, canvas_w, canvas_h, gap, y + cell_h + 4, f"{sid} {prop_id}"[:40], 1)
+    dest = out / "prop-review.png"
+    tmp = dest.with_name("prop-review.tmp.png")
+    proc = subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error", "-nostdin",
+            "-f", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", f"{canvas_w}x{canvas_h}", "-i", "-",
+            "-frames:v", "1", "-f", "image2", str(tmp),
+        ],
+        input=bytes(canvas), check=False, capture_output=True, timeout=120,
+    )
+    if proc.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
+        raise RuntimeError(proc.stderr.decode("utf-8", "replace").strip() or "ffmpeg failed to write prop review")
+    os.replace(tmp, dest)
+    return dest
+
+
 def make_contact_sheet(
     target: str | Path,
     *,
