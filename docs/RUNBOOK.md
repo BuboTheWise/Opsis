@@ -15,7 +15,14 @@ ollama ps
 nvidia-smi
 ```
 
-Install with `./bootstrap.sh` from the Opsis checkout if needed. Download all required models before going offline: the first keyframe run and the first InfiniteTalk run fetch their own weights. Claudia is bundled and works offline. For a new storyboard, create one with `opsis storyboard --audio track.mp3 --lyrics lyrics.txt --out shots.json`.
+Install with `./bootstrap.sh` from the Opsis checkout if needed. Optional CPU prop QA needs the extra and a one-time local weight download:
+
+```fish
+.venv/bin/pip install -e '.[prop-qa]'
+.venv/bin/python -c 'from opsis.prop_qa import DINO_WEIGHTS, OWL_WEIGHTS; from transformers import AutoImageProcessor, AutoModel, Owlv2ForObjectDetection, Owlv2Processor; Owlv2Processor.from_pretrained(OWL_WEIGHTS); Owlv2ForObjectDetection.from_pretrained(OWL_WEIGHTS); AutoImageProcessor.from_pretrained(DINO_WEIGHTS); AutoModel.from_pretrained(DINO_WEIGHTS)'
+```
+
+Prop QA then loads those weights from the local cache only. Download all required models before going offline: the first keyframe run and the first InfiniteTalk run fetch their own weights. Claudia is bundled and works offline. For a new storyboard, create one with `opsis storyboard --audio track.mp3 --lyrics lyrics.txt --out shots.json`.
 
 Run one heavy GPU job at a time. Both `opsis keyframes` and `opsis produce` automatically unload every model loaded in Ollama (`keep_alive: 0`) before WanGP starts, and restore those models afterward. Use `--ollama-url http://<gpu-host>:11434` when the Ollama server is not the local default (`OLLAMA_HOST`, else `127.0.0.1:11434`). If Ollama is unreachable, Opsis records that the handoff was skipped; on the 16 GB BC-250 profile a failed handoff stops the render. Leave `--no-unload-ollama` off for normal renders. `--no-restore-ollama` leaves the GPU free afterward; Ollama then reloads on the next request.
 
