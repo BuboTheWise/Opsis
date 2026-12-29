@@ -356,6 +356,24 @@ def prop_pilot_main_with(argv: list[str]) -> int:
         sys.argv = old
 
 
+def cmd_craft_stats(args: argparse.Namespace) -> int:
+    from opsis.craft_stats import craft_stats
+
+    try:
+        board = validate_storyboard(load_json(args.storyboard))
+    except (SchemaError, OSError, ValueError, json.JSONDecodeError) as exc:
+        payload = {"ok": False, "error": str(exc), "next_actions": ["Pass a valid shots.json storyboard."]}
+        _print(payload, True if args.json else False)
+        return 2
+    payload = craft_stats(
+        board,
+        anchor_set=args.anchor_set,
+        beat_tolerance_s=args.beat_tolerance,
+    )
+    _print(payload, args.json)
+    return 0
+
+
 def cmd_lint(args: argparse.Namespace) -> int:
     from opsis.continuity import lint_storyboard, lint_warnings
 
@@ -1263,6 +1281,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("storyboard", help="shots.json storyboard")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_lint)
+
+    p = sub.add_parser("craft-stats", help="Report storyboard framing, camera motion, hands, duration, beat-grid, and anchor-set stats")
+    p.add_argument("storyboard", help="shots.json storyboard")
+    p.add_argument("--anchor-set", default=None, help="Anchor setting label to count returns for, for example 'hardware lab'")
+    p.add_argument("--beat-tolerance", type=float, default=None, help="Seconds a cut may sit off the nearest beat (default: one frame)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_craft_stats)
 
     p = sub.add_parser("scene", help="Merge consecutive shots into a chained scene, or list scenes")
     ssub = p.add_subparsers(dest="scene_action", required=True)

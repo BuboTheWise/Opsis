@@ -44,6 +44,8 @@ Details: [docs/AGENT-TESTS.md](docs/AGENT-TESTS.md).
 
 **Writing shots that include props?** Read the [prop capability limits](docs/PROP-LIMITS.md) before asking a local model to move, cover, or hand off a prop. The [prop pilot](docs/PROP-PILOT.md) is the GPU measurement for the new prop pipeline.
 
+**Planning a performance cut?** Read the [Working as Intended craft study](docs/studies/working-as-intended.md) and run `opsis craft-stats shots.json` before rendering.
+
 ## Quickstart
 
 ```bash
@@ -430,6 +432,7 @@ Queue records use anonymous worker IDs and relative paths; they do not store hos
 | `opsis qa-stats` | Recomputes QA stats for clips already on disk |
 | `opsis requalify` | Re-runs QA on failed shots already on disk and updates `manifest.json` when they now pass |
 | `opsis lint` | Check a storyboard for continuity errors before rendering. Legacy prop flags are warnings. |
+| `opsis craft-stats` | Report framing mix, camera-motion mix, hands-as-subject share, median shot length, cuts off the beat grid, and anchor-set returns |
 | `opsis scene merge` | Join consecutive shots into one chained scene (`--shots 012,013`, optional `--dry-run`). `opsis scene list` prints chained scenes |
 | `opsis produce` | Closed-loop render, QA, retry, and assemble. Accepts `--profile`, `--gpu`, `--test [N]`, `--shots`, `--persona`, `--look`, `--burn-lyrics`, and `--quality draft\|fast\|final` |
 | `opsis tui` | Terminal health monitor for the pipeline. `--snapshot` prints `ui-state/1` JSON. Requires the optional `tui` extra |
