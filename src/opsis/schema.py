@@ -64,6 +64,8 @@ def validate_storyboard(doc: Any) -> dict[str, Any]:
     fps = doc.get("fps", 24)
     if not isinstance(fps, (int, float)) or fps <= 0:
         errors.append("fps must be a positive number")
+    if "prop_ref_remove_background" in doc and not isinstance(doc.get("prop_ref_remove_background"), bool):
+        errors.append("prop_ref_remove_background must be boolean")
     for key in ("width", "height"):
         value = doc.get(key)
         if not isinstance(value, int) or value <= 0:
