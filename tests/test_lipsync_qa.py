@@ -82,7 +82,7 @@ def test_lipsync_subtle_motion_passes_and_frozen_fails(tmp_path: Path) -> None:
     assert report["frames"]["motion"] < 0.15, report
     assert "FROZEN_CLIP" in report["failure_codes"], report
 
-    # The same subtle motion still fails the normal 0.8 bar on a dynamic shot.
+    # The same subtle motion still fails the normal 0.30 frozen bar on a dynamic shot.
     dynamic = evaluate_shot(
         subtle,
         expected_width=832,

@@ -100,5 +100,7 @@ def build_manifest(
 def write_manifest(manifest: dict[str, Any], out_path: str | Path) -> Path:
     p = Path(out_path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
     return p

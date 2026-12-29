@@ -362,6 +362,82 @@ def test_inspect_shows_qa_stats_and_old_manifest_code(tmp_path: Path) -> None:
     asyncio.run(run())
 
 
+def test_inspect_shows_low_motion_warning(tmp_path: Path) -> None:
+    shots = _board(tmp_path)
+    renders = tmp_path / "renders"
+    clip_dir = renders / "shots"
+    clip_dir.mkdir(parents=True)
+    (clip_dir / "shot-001-a1.mp4").write_bytes(b"clip")
+    (clip_dir / "shot-002-a1.mp4").write_bytes(b"clip")
+    manifest = {
+        "schema": "opsis-manifest/1",
+        "status": "passed",
+        "backend": "mock",
+        "attempts": [
+            {
+                "shot_id": "shot-001",
+                "attempt": 1,
+                "seed": 1,
+                "status": "passed",
+                "output": "shots/shot-001-a1.mp4",
+                "failure_codes": [],
+                "warnings": ["LOW_MOTION"],
+                "qa_stats": {
+                    "motion": 0.58,
+                    "black_ratio": 0.0,
+                    "max_luma_jump": 1.2,
+                    "mean_luma": 40.0,
+                    "frame_count": 48,
+                    "frozen_threshold": 0.3,
+                    "low_motion_threshold": 0.8,
+                    "warnings": ["LOW_MOTION"],
+                    "duration_s": 2.0,
+                    "fps": 24.0,
+                    "width": 832,
+                    "height": 480,
+                },
+            },
+            {
+                "shot_id": "shot-002",
+                "attempt": 1,
+                "seed": 2,
+                "status": "passed",
+                "output": "shots/shot-002-a1.mp4",
+                "failure_codes": [],
+            },
+        ],
+        "selected_clips": {
+            "shot-001": {"status": "passed", "output": "shots/shot-001-a1.mp4"},
+            "shot-002": {"status": "passed", "output": "shots/shot-002-a1.mp4"},
+        },
+        "failed_shots": [],
+    }
+    (renders / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    config = {
+        "input": str(shots.resolve()),
+        "out_dir": str(renders.resolve()),
+        "backend": "mock",
+        "profile": None,
+        "audio": None,
+        "quality": "draft",
+        "quality_changed": False,
+    }
+
+    async def run() -> None:
+        app = OpsisApp(config)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            inspector = _widget_text(app.query_one("#ui-inspect-pane"))
+            table = app.query_one("#ui-items")
+            qa_cell = str(table.get_cell("shot-001", app._item_columns[-1]))
+            assert "warn LOW_MOTION" in qa_cell
+            assert "LOW_MOTION" in inspector
+            assert "motion 0.58 low (warn below 0.80, frozen below 0.30)" in inspector
+            await pilot.press("q")
+
+    asyncio.run(run())
+
+
 def test_narrow_layout(tmp_path: Path) -> None:
     config = _config(tmp_path)
 

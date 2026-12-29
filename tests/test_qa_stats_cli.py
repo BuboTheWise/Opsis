@@ -52,7 +52,7 @@ def test_qa_stats_cli_json_and_text(tmp_path: Path, capsys) -> None:
     assert payload["ok"] is False
     stats = payload["shots"][0]["qa_stats"]
     assert stats["motion"] is not None
-    assert stats["frozen_threshold"] == 0.8
+    assert stats["frozen_threshold"] == 0.3
     assert stats["frame_count"]
     assert "FROZEN_CLIP" in payload["shots"][0]["failure_codes"]
 
@@ -61,7 +61,7 @@ def test_qa_stats_cli_json_and_text(tmp_path: Path, capsys) -> None:
     assert code == 1
     assert "shot-001" in captured.out
     assert "motion " in captured.out
-    assert "frozen below 0.80" in captured.out
+    assert "frozen below 0.30" in captured.out
 
 
 def test_qa_stats_unknown_shot(tmp_path: Path, capsys) -> None:

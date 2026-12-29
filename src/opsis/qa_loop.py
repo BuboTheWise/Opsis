@@ -170,6 +170,71 @@ def produce(
     allow_5b_fallback: bool = False,
     worker_render: bool = False,
 ) -> tuple[dict[str, Any], int]:
+    out = Path(out_dir)
+    from opsis.run_guard import clear_produce_lock, write_produce_lock
+
+    out.mkdir(parents=True, exist_ok=True)
+    write_produce_lock(out)
+    try:
+        return _produce_locked(
+            storyboard_path,
+            out_dir,
+            backend_name=backend_name,
+            backend=backend,
+            max_attempts=max_attempts,
+            allow_best_effort=allow_best_effort,
+            audio=audio,
+            unload_ollama=unload_ollama,
+            ollama_url=ollama_url,
+            restore_ollama=restore_ollama,
+            assemble=assemble,
+            profile=profile,
+            gpu=gpu,
+            test_count=test_count,
+            shot_ids=shot_ids,
+            persona=persona,
+            look=look,
+            burn_lyrics=burn_lyrics,
+            quality=quality,
+            rerender=rerender,
+            resume=resume,
+            shard=shard,
+            capable_only=capable_only,
+            allow_5b_fallback=allow_5b_fallback,
+            worker_render=worker_render,
+        )
+    finally:
+        clear_produce_lock(out)
+
+
+def _produce_locked(
+    storyboard_path: str | Path,
+    out_dir: str | Path,
+    *,
+    backend_name: str = "mock",
+    backend: VideoBackend | None = None,
+    max_attempts: int = 3,
+    allow_best_effort: bool = False,
+    audio: str | Path | None = None,
+    unload_ollama: bool = True,
+    ollama_url: str | None = None,
+    restore_ollama: bool = True,
+    assemble: bool = True,
+    profile: str | None = None,
+    gpu: str | int | None = None,
+    test_count: int | None = None,
+    shot_ids: str | list[str] | None = None,
+    persona: str | None = None,
+    look: str | None = None,
+    burn_lyrics: bool = False,
+    quality: str | None = None,
+    rerender: str | list[str] | None = None,
+    resume: bool = False,
+    shard: str | None = None,
+    capable_only: bool = False,
+    allow_5b_fallback: bool = False,
+    worker_render: bool = False,
+) -> tuple[dict[str, Any], int]:
     from opsis.storyboard import prepare_board
     from opsis.contact_sheet import auto_contact_sheet, read_manifest, relative_location
     from opsis.reuse import cache_audio, existing_clip, last_attempt_number, restore_audio
@@ -274,7 +339,9 @@ def produce(
             if sid in forced:
                 render_ids.append(sid)
                 continue
-            clip, clip_status = existing_clip(previous, out, shot, board)
+            clip, clip_status = existing_clip(
+                previous, out, shot, board, quality=quality, backend=backend_name,
+            )
             if resume:
                 if clip is not None and clip_status == "passed":
                     reused[sid] = (clip, clip_status)
@@ -371,6 +438,12 @@ def produce(
                     "sha256": sha256_file(clip),
                     "backend_detail": "reused existing clip",
                 })
+    else:
+        # A fresh produce into a used directory must not overwrite leftover
+        # attempt files from an earlier run or a different quality preset.
+        for shot in selected_shots:
+            sid = str(shot["id"])
+            offsets[sid] = last_attempt_number({}, shots_dir, sid)
 
     audio_settings = cache_audio(audio, out)
     run_settings = {
@@ -496,6 +569,9 @@ def produce(
                 if strict_handoff and unload_ollama:
                     unload_ollama_models(base_url=ollama_url)
                 clip = shots_dir / f"{shot['id']}-a{attempt}.mp4"
+                while clip.exists():
+                    attempt += 1
+                    clip = shots_dir / f"{shot['id']}-a{attempt}.mp4"
                 attempt_started = time.time()
                 sampler = None
                 if metrics_enabled:
@@ -553,7 +629,39 @@ def produce(
                         # WanGP renders Wan 2.2 at 16 fps (and draft/fast at 832x480);
                         # assembly converts to the storyboard size and fps later.
                         expectations = wangp_qa_expectations(shot, board, quality)
-                    qa = evaluate_shot(clip, shot=shot, **expectations)
+                    from opsis.qa import clip_matches_request
+
+                    expected_frames = None
+                    if expectations.get("expected_fps") and expectations.get("expected_duration_s"):
+                        expected_frames = int(round(
+                            float(expectations["expected_duration_s"]) * float(expectations["expected_fps"])
+                        ))
+                    if clip.exists() and not clip_matches_request(
+                        clip,
+                        expected_duration_s=expectations.get("expected_duration_s"),
+                        expected_fps=expectations.get("expected_fps"),
+                        expected_frames=expected_frames,
+                    ):
+                        qa = {
+                            "ok": False,
+                            "failure_codes": ["INVALID_VIDEO"],
+                            "failure_details": ["INVALID_VIDEO"],
+                            "warning_codes": [],
+                            "hints": [
+                                "The clip on disk does not match this run's duration, fps, or frame count. "
+                                "Render this shot again; do not reuse a leftover attempt file."
+                            ],
+                            "probe": {},
+                            "expected": {
+                                "width": expectations.get("expected_width"),
+                                "height": expectations.get("expected_height"),
+                                "duration_s": expectations.get("expected_duration_s"),
+                                "fps": expectations.get("expected_fps"),
+                            },
+                            "frames": {},
+                        }
+                    else:
+                        qa = evaluate_shot(clip, shot=shot, **expectations)
                 record = {
                     "shot_id": shot["id"],
                     "attempt": attempt,
@@ -561,6 +669,7 @@ def produce(
                     "status": "passed" if qa.get("ok") else "failed",
                     "failure_codes": list(qa.get("failure_codes") or []),
                     "failure_details": list(qa.get("failure_details") or qa.get("failure_codes") or []),
+                    "warnings": list(qa.get("warning_codes") or []),
                     "qa_probe": dict(qa.get("probe") or {}),
                     "qa_expected": dict(qa.get("expected") or {}),
                     "qa_stats": collect_qa_stats(qa, shot),

@@ -141,6 +141,19 @@ opsis produce shots.json --out-dir renders-draft --rerender 017,041
 
 `--allow-best-effort` assembles the best available takes even when some fail QA. Use it only for a review cut, and fix those shots before delivering.
 
+Shot QA uses two motion tiers. `FROZEN_CLIP` fails a genuinely static clip (motion at most `0.30` on a normal shot, `0.15` for lip-sync, `0.20` for intentionally slow shots). `LOW_MOTION` is a warning when motion is above that frozen bar and at most `0.80`. A warning still passes, does not retry, and does not append prompt hints. Override the bars with `--frozen-motion`, `--low-motion`, the matching `-lipsync` / `-slow` flags, or a `qa` object in the Opsis config file.
+
+If a previous run failed shots as `FROZEN_CLIP` under the old `0.80` cutoff, requalify the clips already on disk:
+
+1. Confirm the render worker for that output directory has stopped. `opsis requalify` refuses to run while a worker is alive.
+2. Optional preview: `opsis requalify shots.json --out-dir renders-draft --dry-run`
+3. Re-check every failed shot: `opsis requalify shots.json --out-dir renders-draft`
+4. Limit the check to selected ids by repeating `--shot`, for example `--shot shot-009 --shot 012`
+5. Read the updated `manifest.json`. A shot that now passes is marked `passed`, with `LOW_MOTION` stored as a warning when motion is still low.
+6. Assemble the cut from the requalified clips: `opsis assemble --storyboard shots.json --clips-dir renders-draft/shots --out renders-draft/final.mp4`
+
+Passed shots are left untouched. Requalify never re-renders and never rewrites a passing clip.
+
 ## Canceling and recovering
 
 1. Press **Ctrl+C** once in the terminal running Opsis and wait for the shell prompt. Opsis stops the WanGP process group. Completed shots are checkpointed in `manifest.json`; the unfinished shot is lost.
