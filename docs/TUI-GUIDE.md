@@ -161,9 +161,9 @@ Passed 12  Failed 1  Retrying 1  Active 1  Pending 30  Skipped 2  33%  Elapsed 1
 
 | Column | Meaning |
 |---|---|
-| **ID** | Shot id. A `*` prefix means the shot is marked for re-roll. |
+| **ID** | Shot id. A `*` prefix means the shot is marked for re-roll. A chained scene is one row named by its first shot. |
 | **Section** | Storyboard mode, usually `i2v`, `t2v`, or `s2v`. |
-| **Status** | `queued`, `running`, `passed`, `failed`, or `reused`. |
+| **Status** | `queued`, `running`, `passed`, `failed`, or `reused`. A chained scene adds segment progress, for example `running seg 2/3`. Clip E/M uses the combined scene duration. |
 | **Clip E/M** | Expected storyboard clip length vs measured length of the rendered clip, for example `6.94s / 6.94s`. Before a clip exists the measured side is `--`. A trailing `!` means the measured length differs from expected by more than the QA duration tolerance (0.45s). |
 | **Render** | Wall-clock GPU time for that shot, including every retry. `--` while queued, a live elapsed value such as `4m 12s` while running, `11m 14s` when finished, and `reused` when the clip was kept from an earlier pass. |
 | **Try/Seed** | Attempt number and seed, for example `2 / 1000`. |
@@ -287,6 +287,13 @@ opsis tui shots.json --out-dir renders --backend wangp-cli --audio track.mp3 --q
 After a clean finish, `.tui-job.json` may remain with `"alive": false`. That is leftover status, not a running job. Starting again with `s` is safe: Produce resumes and reuses passing clips.
 
 Remember: `q` leaves the GPU working. `x` stops it.
+
+## Chained ~15 s scenes
+
+1. Merge two adjacent slots: `opsis scene merge shots.json --shots 012,013`
+2. Open the dashboard on that storyboard. Produce shows the scene as one row.
+3. Press `3`, then `s`. The status reads `seg 1/2`, then `seg 2/2` (draft may use more windows).
+4. If the machine stops, reopen the same `opsis tui` command and press `s`. Finished segments stay on disk.
 
 ## If something looks stuck
 

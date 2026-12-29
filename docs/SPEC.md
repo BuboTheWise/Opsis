@@ -12,8 +12,12 @@ Opsis orchestrates local video generation. WanGP is the render engine. Opsis own
 - `duration_s`, `bpm`, `fps`, `width`, `height`, `aspect`, `profile`
 - `source.kind`: `melos-manifest`, `audio`, or `manual`
 - `shots[]`: `id`, `start_s`, `end_s`, `duration_s`, `seed`, `keyframe_prompt`, `motion_prompt`, `mode` (`t2v`, `i2v`, `s2v`), `lip_sync`, `model`
+- optional `continue_from`: previous consecutive shot id. Those shots form one chained scene.
+- optional `scenes[]`: `{id, shot_ids, start_s, end_s, duration_s}` written by `opsis scene merge`
 
 Shot windows target 6.5 seconds and stay between 5 and 8 seconds when the song is long enough. Boundaries snap to a beat grid when one is present and the snap stays inside that range.
+
+`opsis scene merge shots.json --shots 012,013` joins consecutive slots into one continuous scene of about 15 seconds. Unchained storyboards stay valid. Draft still caps an unchained shot at 81 frames; a chained scene may continue past 81 frames by rendering overlapping windows.
 
 A lyric line marked `[close-up]` sets `lip_sync` and selects `wan2.2-s2v-14b`. `--lip-sync-vocals` marks every shot that overlaps a lyric.
 
