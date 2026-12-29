@@ -570,6 +570,9 @@ def prepare_board(
             "reference_sheet": str(body) if body else None,
             "storyboard_dir": str(base.resolve()),
         }
+    from opsis.continuity import apply_continuity
+
+    apply_continuity(out, storyboard_dir=base, personas={k: v for k, v in cache.items() if v})
     for name, doc in cache.items():
         notes[name] = {"found": doc is not None, "location": (doc or {}).get("_location")}
     report = {

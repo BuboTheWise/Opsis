@@ -178,8 +178,10 @@ def merge_shots(
                 f"{nxt['id']} does not continue {prev['id']}: gap between "
                 f"{prev['end_s']} and {nxt['start_s']}"
             )
-        if nxt.get("lip_sync") or prev.get("lip_sync") or nxt.get("mode") == "s2v" or prev.get("mode") == "s2v":
-            raise SceneError("lip-sync shots cannot join a chained scene")
+        prev_s2v = bool(prev.get("lip_sync") or prev.get("mode") == "s2v")
+        next_s2v = bool(nxt.get("lip_sync") or nxt.get("mode") == "s2v")
+        if prev_s2v != next_s2v:
+            raise SceneError("cannot chain a lip-sync shot with a non-lip-sync shot")
     duration = float(shots[positions[-1]]["end_s"]) - float(shots[positions[0]]["start_s"])
     if duration > WARN_SCENE_S:
         warnings.append(

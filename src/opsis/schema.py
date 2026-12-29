@@ -103,6 +103,16 @@ def validate_storyboard(doc: Any) -> dict[str, Any]:
             errors.append(f"shot {label} continue_from must be a string")
         if "scene_id" in shot and shot["scene_id"] is not None and not isinstance(shot["scene_id"], str):
             errors.append(f"shot {label} scene_id must be a string")
+        for flag in ("background_extras", "uses_knife", "knife_visible"):
+            if flag in shot and not isinstance(shot[flag], bool):
+                errors.append(f"shot {label} {flag} must be boolean")
+        if "prop_handoff" in shot and shot["prop_handoff"] is not None and not isinstance(shot["prop_handoff"], dict):
+            errors.append(f"shot {label} prop_handoff must be an object with giver, receiver, and prop")
+        if "prop_grips" in shot and shot["prop_grips"] is not None and not (
+            isinstance(shot["prop_grips"], str)
+            or (isinstance(shot["prop_grips"], list) and all(isinstance(x, str) for x in shot["prop_grips"]))
+        ):
+            errors.append(f"shot {label} prop_grips must be a string or a list of strings")
         beats = shot.get("acting_beats")
         if beats is not None and not (
             isinstance(beats, str) or (isinstance(beats, list) and all(isinstance(b, str) for b in beats))
