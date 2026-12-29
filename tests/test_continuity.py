@@ -111,6 +111,13 @@ def test_knife_continuity_keeps_listed_prop_images(tmp_path: Path) -> None:
     found, missing = resolve_prop_images(prepared["shots"][0], story)
     assert missing == []
     assert found == [(refs / "crossdraw-knife.jpg").resolve()]
+    (story / "keyframes").mkdir()
+    (story / "keyframes" / "shot-001.png").write_bytes(
+        bytes.fromhex(
+            "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+            "0000000d4944415478da63fcffff3f0300050001a5f645400000000049454e44ae426082"
+        )
+    )
     assert lint_storyboard(board, storyboard_dir=story) == []
 
 
