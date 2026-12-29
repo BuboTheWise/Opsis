@@ -17,7 +17,7 @@ CASES = {
     "#22": "the lead swings the lantern",
     "#23": "the lantern is hidden behind the bench",
     "N1": "the lantern spins so the engraving is visible",
-    "N2": "the lead cuts the cord with the knife",
+    "N2": "the lead cuts the cord with the lantern",
     "N3": "the lead hands the lantern to the other person",
 }
 
@@ -86,6 +86,35 @@ def test_non_hero_and_propless_shots_are_silent(tmp_path: Path) -> None:
     path = _write(tmp_path / "none", CASES["N2"], role=None, props=False)
     board = json.loads(path.read_text())
     assert prop_limit_advisories(board, storyboard_dir=path.parent) == []
+
+
+def test_worn_sheath_and_figurative_cutting_are_not_n2(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path / "worn",
+        "a cross-draw sheath worn on the belt, cutting through the darkness",
+        role="hero",
+    )
+    board = json.loads(path.read_text())
+    board["shots"][0]["props"][0]["state"] = "worn"
+    path.write_text(json.dumps(board), encoding="utf-8")
+    advisories = prop_limit_advisories(board, storyboard_dir=path.parent)
+    assert not any("row N2" in item for item in advisories)
+
+    path = _write(tmp_path / "resting", "the lantern rests on the bench, cutting through the darkness", role="hero")
+    board = json.loads(path.read_text())
+    board["shots"][0]["props"][0]["state"] = "resting"
+    path.write_text(json.dumps(board), encoding="utf-8")
+    advisories = prop_limit_advisories(board, storyboard_dir=path.parent)
+    assert not any("row N2" in item for item in advisories)
+
+
+def test_worn_prop_still_flags_explicit_manipulation(tmp_path: Path) -> None:
+    path = _write(tmp_path / "draw", "the lead unsheathes the lantern", role="hero")
+    board = json.loads(path.read_text())
+    board["shots"][0]["props"][0]["state"] = "worn"
+    path.write_text(json.dumps(board), encoding="utf-8")
+    advisories = prop_limit_advisories(board, storyboard_dir=path.parent)
+    assert any("row N2" in item for item in advisories)
 
 
 def test_existing_lint_error_still_exits_one(tmp_path: Path) -> None:
