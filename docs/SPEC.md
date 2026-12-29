@@ -23,7 +23,7 @@ A lyric line marked `[close-up]` sets `lip_sync` and selects `wan2.2-s2v-14b`. `
 
 ### Props bible (opsis-props/2)
 
-A props bible is a JSON object with `"schema": "opsis-props/2"` and a `props` object keyed by prop id. Each id matches `^[a-z0-9][a-z0-9-]*$`. Each prop requires `name`, `tier` (`hero`, `supporting`, or `background`), and a non-empty `canonical_refs` list. A reference is `{"path": "...", "angle": "..."}`; a bare path string is accepted. Optional `states` may set `prompt`, `grip`, `ref_key`, and `negative_prompt`. `ref_key` must match a reference `angle` or `path`. Optional `scale_anchor` is `{"ref": "adult_hand_width", "ratio": <positive number>}`. Optional `detect_labels` is a list of strings. Unknown keys are ignored. A legacy bible without that schema still loads, with a warning to convert it to `opsis-props/2`.
+A props bible is a JSON object with `"schema": "opsis-props/2"` and a `props` object keyed by prop id. Each id matches `^[a-z0-9][a-z0-9-]*$`. Each prop requires `name`, `tier` (`hero`, `supporting`, or `background`), and a non-empty `canonical_refs` list. A reference is `{"path": "...", "angle": "..."}`; a bare path string is accepted. Optional `states` may set `prompt`, `grip`, `ref_key`, and `negative_prompt`. `ref_key` must match a reference `angle` or `path`. Optional `scale_anchor` is `{"ref": "adult_hand_width", "ratio": <positive number>}`. Optional `detect_labels` is a list of strings. Unknown keys are ignored. A legacy bible without that schema still loads, with a warning to convert it to `opsis-props/2`. Shot design should follow the capability matrix in [PROP-LIMITS.md](PROP-LIMITS.md).
 
 ```json
 {
