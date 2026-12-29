@@ -71,6 +71,8 @@ Storyboard shots are about 7 seconds and each starts from its own keyframe. To k
 
 `--shots 012` expands to the whole chained scene. `--pilot` renders the first chained scene only. If the run stops mid-scene, `opsis produce shots.json --out-dir renders-scene-pilot --resume` continues at the next unfinished segment, retries failed segments, and does not reuse a failed continuation clip. Passed non-chained shots stay reused.
 
+A chained scene is one joined clip covering the combined slot (`end_s` of the last shot minus `start_s` of the first). Draft still renders that scene as overlapping 81-frame windows at 16 fps; the join must land within one frame of the planned scene length. The TUI clip column for the scene head shows that joined duration, not the first window. If the joined clip is short, produce fails QA and assemble refuses to stretch it against the soundtrack. Re-roll the scene head after updating.
+
 ## Step 2 — Choose quality and produce video
 
 Generate keyframes before produce. `opsis produce` stops when an i2v shot has no start still and prints the `opsis keyframes` command to run. `--allow-t2v-fallback` renders those shots as text-to-video anyway.

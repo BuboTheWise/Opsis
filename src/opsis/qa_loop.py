@@ -783,12 +783,23 @@ def _produce_locked(
                 for member in scene["shot_ids"]:
                     checkpoint_done.add(member)
                 checkpoint()
+                measured_duration_s = None
+                if joined is not None and Path(joined).is_file():
+                    from opsis.qa import probe_video
+
+                    probe = probe_video(joined)
+                    if probe.get("duration_s") is not None:
+                        try:
+                            measured_duration_s = float(probe["duration_s"])
+                        except (TypeError, ValueError):
+                            measured_duration_s = None
                 progress.finish(
                     progress_id,
                     "passed" if result.get("ok") else "failed",
                     None if result.get("ok") else result.get("error"),
                     rendered=True,
                     artifact=str(joined) if joined is not None else None,
+                    measured_duration_s=measured_duration_s,
                 )
                 continue
             progress_id = str(original["id"])

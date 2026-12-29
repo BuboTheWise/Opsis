@@ -621,6 +621,15 @@ def assemble_video(
             # lyrics or let -shortest cut the song off.
             dur = slot_duration_s(shot)
             actual = probe_duration_s(src)
+            if shot.get("_chained_scene"):
+                frame_s = 1.0 / float(max(1, fps))
+                if actual is None or float(actual) + frame_s < float(dur):
+                    got = "missing" if actual is None else f"{float(actual):.3f}s"
+                    raise AssembleError(
+                        "retime",
+                        f"{sid} chained scene clip is {got}, planned {float(dur):.3f}s; "
+                        "refusing to stretch a short joined clip against the soundtrack",
+                    )
             vf = timing_filters(actual, dur, fps) + [
                 # Fit mixed aspect ratios (InfiniteTalk buckets to the portrait)
                 # inside the storyboard frame and pad the rest, instead of stretching.

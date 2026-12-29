@@ -417,7 +417,46 @@ def trim_continuation_prefix(merged: Path, source: Path, dest: Path) -> Path:
     return dest
 
 
-def join_segments(paths: list[Path], dest: Path, *, overlap_frames: int = 0, fps: float = 16.0) -> Path:
+def _probe_frame_count(path: Path) -> int | None:
+    try:
+        from opsis.qa import probe_video
+
+        probe = probe_video(path)
+    except Exception:  # noqa: BLE001
+        return None
+    count = probe.get("frame_count")
+    try:
+        return int(count) if count is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def planned_scene_frames(
+    scene: dict[str, Any],
+    *,
+    quality: str | None = None,
+    backend: str = "mock",
+    board: dict[str, Any] | None = None,
+) -> tuple[int, float]:
+    """Return (frame count, fps) the joined scene clip should contain."""
+    segments = plan_scene_segments(scene, quality=quality, backend=backend, board=board)
+    if backend == "wangp-cli" and scene.get("chained"):
+        total = 0
+        for segment in segments:
+            total += int(segment.get("new_frames") or segment.get("frames") or 0)
+        return max(1, total), float(WAN22_FPS)
+    fps = float((board or {}).get("fps") or 24)
+    return max(1, int(round(float(scene["duration_s"]) * fps))), fps
+
+
+def join_segments(
+    paths: list[Path],
+    dest: Path,
+    *,
+    overlap_frames: int = 0,
+    fps: float = 16.0,
+    part_new_frames: list[int] | None = None,
+) -> Path:
     """Concatenate segment clips, dropping duplicated overlap frames at seams."""
     if not paths:
         raise SceneError("no segments to join")
@@ -428,7 +467,15 @@ def join_segments(paths: list[Path], dest: Path, *, overlap_frames: int = 0, fps
     for i, src in enumerate(paths):
         part = work / f"part-{i:02d}.mp4"
         cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(src)]
-        if i > 0 and overlap_frames > 0:
+        drop_overlap = i > 0 and overlap_frames > 0
+        if drop_overlap and part_new_frames is not None and i < len(part_new_frames):
+            count = _probe_frame_count(src)
+            expected_new = int(part_new_frames[i])
+            # A continuation that already omitted the duplicated prefix is only
+            # new_frames long. Trimming again would drop a real frame at every seam.
+            if expected_new > 0 and count is not None and count <= expected_new:
+                drop_overlap = False
+        if drop_overlap:
             cmd.extend(["-vf", f"trim=start_frame={int(overlap_frames)},setpts=PTS-STARTPTS"])
         cmd.extend([
             "-an", "-c:v", "libx264", "-preset", "ultrafast",
@@ -515,6 +562,7 @@ def combined_slot_shot(scene: dict[str, Any]) -> dict[str, Any]:
     head["start_s"] = float(scene["start_s"])
     head["end_s"] = float(scene["end_s"])
     head["duration_s"] = float(scene["duration_s"])
+    head["_chained_scene"] = True
     return head
 
 

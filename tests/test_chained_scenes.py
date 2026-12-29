@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 from opsis.assemble import assemble_video, probe_duration_s
@@ -223,6 +225,150 @@ def test_assemble_places_joined_scene_on_combined_slot(tmp_path: Path) -> None:
     # Combined slot is retimed once; continuation shot is not trimmed separately.
     assert not (tmp_path / ".assemble" / "shot-002.trim.mp4").exists()
     assert (tmp_path / ".assemble" / "shot-001.trim.mp4").exists()
+
+
+def test_joined_scene_duration_matches_plan_and_tui_reads_joined_clip(tmp_path: Path) -> None:
+    board = _board([
+        _shot("shot-001", 0.0, 6.94),
+        _shot("shot-002", 6.94, 12.32, continue_from="shot-001"),
+        _shot("shot-003", 12.32, 20.0),
+    ])
+    path = tmp_path / "shots.json"
+    path.write_text(json.dumps(board), encoding="utf-8")
+    out = tmp_path / "run"
+    manifest, code = produce(
+        path, out, backend_name="mock", unload_ollama=False, no_audio=True, assemble=False, allow_t2v_fallback=True
+    )
+    assert code == 0, manifest
+    joined = out / manifest["selected_clips"]["shot-001"]["output"]
+    measured = probe_duration_s(joined)
+    assert measured is not None
+    assert abs(measured - 12.32) <= (1.0 / 24.0) + 0.01, measured
+    joined_attempt = next(a for a in manifest["attempts"] if a.get("segment") == "joined")
+    assert abs(float(joined_attempt["qa_probe"]["duration_s"]) - 12.32) <= (1.0 / 24.0) + 0.01
+    # Segment probes stay short; the dashboard must report the joined clip.
+    first_segment = next(a for a in manifest["attempts"] if a.get("segment") == 1)
+    assert float(first_segment["qa_probe"]["duration_s"]) < 8.0
+    state = load_state(path, out)
+    item = next(row for row in state["items"] if row["id"] == "shot-001")
+    assert item["duration_s"] == 12.32
+    assert item["measured_duration_s"] is not None
+    assert abs(float(item["measured_duration_s"]) - 12.32) <= (1.0 / 24.0) + 0.01
+
+
+def test_wangp_draft_tui_measures_joined_scene_not_first_window(tmp_path: Path, monkeypatch) -> None:
+    wangp = tmp_path / "Wan2GP"
+    wangp.mkdir()
+    (wangp / "wgp.py").write_text(
+        "import json, subprocess, sys\n"
+        "from pathlib import Path\n"
+        "queue = Path(sys.argv[sys.argv.index('--process') + 1])\n"
+        "out = Path(sys.argv[sys.argv.index('--output-dir') + 1])\n"
+        "settings = json.loads(queue.read_text())\n"
+        "frames = int(settings.get('video_length') or 81)\n"
+        "fps = int(float(settings.get('force_fps') or settings.get('fps') or 16))\n"
+        "w, h = str(settings.get('resolution') or '832x480').split('x')\n"
+        "dest = out / (queue.stem + '.mp4')\n"
+        "subprocess.run(['ffmpeg', '-y', '-v', 'error', '-f', 'lavfi', '-i',\n"
+        "    f'testsrc2=size={w}x{h}:rate={fps}', '-frames:v', str(frames),\n"
+        "    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', str(dest)], check=True)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OPSIS_WANGP_DIR", str(wangp))
+    monkeypatch.setenv("OPSIS_WANGP_PYTHON", sys.executable)
+    monkeypatch.setenv("OPSIS_QUIET", "1")
+    monkeypatch.setenv("OPSIS_METRICS", "0")
+    png = Path(__file__).resolve().parents[1] / "src" / "opsis" / "data" / "personas" / "claudia" / "claudia-face-sheet.png"
+    kf = tmp_path / "keyframes"
+    kf.mkdir()
+    shots = [
+        _shot("shot-001", 0.0, 6.94, keyframe="keyframes/shot-001.png"),
+        _shot("shot-002", 6.94, 12.32, continue_from="shot-001", keyframe="keyframes/shot-002.png"),
+    ]
+    for shot in shots:
+        (kf / f"{shot['id']}.png").write_bytes(png.read_bytes())
+    board = _board(shots)
+    board["width"] = 832
+    board["height"] = 480
+    path = tmp_path / "shots.json"
+    path.write_text(json.dumps(board), encoding="utf-8")
+    out = tmp_path / "renders"
+    manifest, code = produce(
+        path, out, backend_name="wangp-cli", quality="draft", unload_ollama=False, no_audio=True, assemble=False
+    )
+    assert code == 0, manifest
+    first = next(a for a in manifest["attempts"] if a.get("segment") == 1)
+    joined = next(a for a in manifest["attempts"] if a.get("segment") == "joined")
+    assert abs(float(first["qa_probe"]["duration_s"]) - 5.0625) <= (1.0 / 16.0)
+    planned = 12.32
+    assert abs(float(joined["qa_probe"]["duration_s"]) - planned) <= (1.0 / 16.0) + 0.01
+    state = load_state(path, out)
+    item = next(row for row in state["items"] if row["id"] == "shot-001")
+    assert item["duration_s"] == planned
+    assert abs(float(item["measured_duration_s"]) - planned) <= (1.0 / 16.0) + 0.01
+
+
+def test_assemble_refuses_short_chained_scene_clip(tmp_path: Path) -> None:
+    board = _board([
+        _shot("shot-001", 0.0, 6.94),
+        _shot("shot-002", 6.94, 12.32, continue_from="shot-001"),
+    ])
+    short = tmp_path / "shot-001-a1.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=16",
+            "-frames:v", "81",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            str(short),
+        ],
+        check=True,
+    )
+    try:
+        assemble_video(
+            board,
+            {"shot-001": short, "shot-002": short},
+            tmp_path / "final.mp4",
+            work_dir=tmp_path / ".assemble",
+            contact_sheet=False,
+            manifest_path=tmp_path / "amanifest.json",
+        )
+    except Exception as exc:
+        assert "chained scene clip" in str(exc)
+        assert "refusing to stretch" in str(exc)
+    else:
+        raise AssertionError("assemble should fail a short chained scene clip")
+
+
+def test_join_keeps_new_only_continuation_frames(tmp_path: Path) -> None:
+    from opsis.qa import probe_video
+    from opsis.scenes import join_segments
+
+    def clip(path: Path, frames: int) -> Path:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-v", "error",
+                "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=16",
+                "-frames:v", str(frames),
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                str(path),
+            ],
+            check=True,
+        )
+        return path
+
+    first = clip(tmp_path / "a.mp4", 81)
+    second = clip(tmp_path / "b.mp4", 80)  # continuation already omitted the overlap frame
+    dest = join_segments(
+        [first, second],
+        tmp_path / "joined.mp4",
+        overlap_frames=1,
+        fps=16.0,
+        part_new_frames=[81, 80],
+    )
+    probe = probe_video(dest)
+    assert probe["frame_count"] == 161
+    assert abs(float(probe["duration_s"]) - (161 / 16.0)) <= (1.0 / 16.0)
 
 
 def test_tui_collapses_chained_scene_to_one_row(tmp_path: Path) -> None:

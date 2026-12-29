@@ -41,10 +41,11 @@ class VideoBackend:
 
 def _ffmpeg_clip(out_path: Path, *, width: int, height: int, fps: int, duration: float, source: str, vf: str | None = None) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    frames = max(1, int(round(float(duration) * int(fps))))
     cmd = [
         "ffmpeg", "-y", "-v", "error",
         "-f", "lavfi", "-i", source,
-        "-t", f"{duration:.3f}",
+        "-frames:v", str(frames),
         "-r", str(fps),
     ]
     if vf:

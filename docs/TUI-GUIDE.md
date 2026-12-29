@@ -164,7 +164,7 @@ Passed 12  Failed 1  Retrying 1  Active 1  Pending 30  Skipped 2  33%  Elapsed 1
 | **ID** | Shot id. A `*` prefix means the shot is marked for re-roll. A chained scene is one row named by its first shot. |
 | **Section** | Storyboard mode, usually `i2v`, `t2v`, or `s2v`. |
 | **Status** | `queued`, `running`, `passed`, `failed`, or `reused`. A chained scene adds segment progress, for example `running seg 2/3`. Clip E/M uses the combined scene duration. |
-| **Clip E/M** | Expected storyboard clip length vs measured length of the rendered clip, for example `6.94s / 6.94s`. Before a clip exists the measured side is `--`. A trailing `!` means the measured length differs from expected by more than the QA duration tolerance (0.45s). |
+| **Clip E/M** | Expected storyboard clip length vs measured length of the rendered clip, for example `6.94s / 6.94s`. For a chained scene the expected length is the combined slot, and the measured length is the joined clip, not the first window. Before a clip exists the measured side is `--`. A trailing `!` means the measured length differs from expected by more than the QA duration tolerance (0.45s). |
 | **Render** | Wall-clock GPU time for that shot, including every retry. `--` while queued, a live elapsed value such as `4m 12s` while running, `11m 14s` when finished, and `reused` when the clip was kept from an earlier pass. |
 | **Try/Seed** | Attempt number and seed, for example `2 / 1000`. |
 | **QA** | Last QA failure, including while a retry is running, for example `RESOLUTION_MISMATCH (got 832x464, expected 832x480)`. A passed shot with little motion shows `warn LOW_MOTION`, which is a warning rather than a failure. Empty when the latest finished attempt passed with no warning. |

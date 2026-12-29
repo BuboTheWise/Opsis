@@ -155,7 +155,9 @@ def _latest_attempt(attempts: list[Any], shot_id: str) -> dict[str, Any] | None:
     ]
     if not matched:
         return None
-    return max(matched, key=lambda a: int(a.get("attempt") or 0))
+    joined = [a for a in matched if a.get("segment") == "joined"]
+    pool = joined or matched
+    return max(pool, key=lambda a: int(a.get("attempt") or 0))
 
 
 def _shot_attempts(attempts: list[Any], shot_id: str) -> list[dict[str, Any]]:
@@ -213,6 +215,21 @@ def merge_checkpoint_qa(state: dict[str, Any], out_dir: str | Path) -> dict[str,
             if measured is not None and item.get("measured_duration_s") is None:
                 item["measured_duration_s"] = measured
     return state
+
+
+def _probe_clip_duration_s(path: Path) -> float | None:
+    try:
+        from opsis.qa import probe_video
+
+        probe = probe_video(path)
+    except Exception:  # noqa: BLE001
+        return None
+    if probe.get("duration_s") is None:
+        return None
+    try:
+        return float(probe["duration_s"])
+    except (TypeError, ValueError):
+        return None
 
 
 def _measured_duration_s(attempt: dict[str, Any] | None) -> float | None:
@@ -381,6 +398,10 @@ def load_state(
                     measured = _measured_duration_s(prior)
                     if measured is not None:
                         break
+            if artifact is not None and Path(artifact).is_file():
+                probed = _probe_clip_duration_s(Path(artifact))
+                if probed is not None:
+                    measured = probed
             item["measured_duration_s"] = measured
             stats = _qa_stats(latest)
             if stats is None:

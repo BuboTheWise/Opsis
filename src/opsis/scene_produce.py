@@ -23,6 +23,7 @@ from opsis.scenes import (
     extract_last_frame,
     join_segments,
     plan_scene_segments,
+    planned_scene_frames,
     trim_continuation_prefix,
 )
 
@@ -365,17 +366,68 @@ def render_chained_scene(
     while joined.exists():
         join_attempt += 1
         joined = _joined_clip(shots_dir, scene_id, join_attempt)
-    join_segments(passed_paths, joined, overlap_frames=overlap, fps=16.0)
-    join_qa = evaluate_scene_joins(passed_paths, joined)
-    joined_eval = evaluate_shot(
+    part_new_frames = []
+    for plan in segments_plan:
+        value = plan.get("new_frames")
+        if value is None:
+            value = plan.get("frames")
+        part_new_frames.append(int(value) if value else 0)
+    join_segments(
+        passed_paths,
         joined,
-        expected_width=int(board["width"]) if backend_name != "wangp-cli" else None,
-        expected_height=int(board["height"]) if backend_name != "wangp-cli" else None,
-        expected_fps=float(board["fps"]) if backend_name != "wangp-cli" else None,
-        shot=head,
+        overlap_frames=overlap,
+        fps=16.0,
+        part_new_frames=part_new_frames if any(part_new_frames) else None,
     )
+    join_qa = evaluate_scene_joins(passed_paths, joined)
+    planned_frames, planned_fps = planned_scene_frames(
+        scene, quality=quality, backend=plan_backend, board=board
+    )
+    expected_duration_s = planned_frames / float(planned_fps)
+    frame_tolerance_s = 1.0 / float(planned_fps)
+    board_fps = float(board.get("fps") or 24)
+    story_frame_s = 1.0 / board_fps
     if isinstance(engine, WanGPCliBackend):
-        joined_eval = evaluate_shot(joined, shot=head)
+        joined_eval = evaluate_shot(
+            joined,
+            expected_duration_s=expected_duration_s,
+            expected_fps=float(planned_fps),
+            duration_tolerance_s=frame_tolerance_s,
+            shot=head,
+        )
+    else:
+        joined_eval = evaluate_shot(
+            joined,
+            expected_width=int(board["width"]),
+            expected_height=int(board["height"]),
+            shot=head,
+        )
+    probe = joined_eval.get("probe") or {}
+    probed = probe.get("duration_s")
+    clip_fps = float(probe.get("fps") or board_fps)
+    clip_frame_s = 1.0 / max(clip_fps, 1.0)
+    # A joined scene must cover the storyboard slot. Being a frame long is
+    # acceptable for mock rounding; a missing window is not.
+    too_short = probed is None or float(scene["duration_s"]) - float(probed) > max(story_frame_s, clip_frame_s)
+    plan_mismatch = False
+    if isinstance(engine, WanGPCliBackend) and probed is not None:
+        plan_mismatch = abs(float(probed) - float(expected_duration_s)) > frame_tolerance_s
+        frame_count = probe.get("frame_count")
+        if frame_count is not None and abs(int(frame_count) - int(planned_frames)) > 1:
+            plan_mismatch = True
+    if too_short or plan_mismatch:
+        codes = list(joined_eval.get("failure_codes") or [])
+        if "DURATION_MISMATCH" not in codes:
+            codes.append("DURATION_MISMATCH")
+        joined_eval["ok"] = False
+        joined_eval["failure_codes"] = codes
+        details = list(joined_eval.get("failure_details") or [])
+        details.append(
+            f"DURATION_MISMATCH (got {float(probed):.2f}s, planned {float(scene['duration_s']):.2f}s)"
+            if probed is not None
+            else f"DURATION_MISMATCH (joined clip duration missing, planned {float(scene['duration_s']):.2f}s)"
+        )
+        joined_eval["failure_details"] = details
     warnings = list(join_qa.get("warning_codes") or []) + list(joined_eval.get("warning_codes") or [])
     ok = bool(joined_eval.get("ok"))
     attempts.append({
