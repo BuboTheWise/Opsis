@@ -14,6 +14,7 @@ from textual.widgets import DataTable, Footer, ProgressBar, RichLog, Static
 
 from opsis.progress import format_duration, format_eta
 from opsis.qa import format_qa_stats
+from opsis.mitos_guide import OpsisGuide
 from opsis.ui_controller import Controller
 from opsis.ui_gpu import format_gpu_vitals, read_gpu_vitals
 from opsis.ui_progress import (
@@ -202,7 +203,7 @@ class ConfirmModal(ModalScreen[bool]):
         self.dismiss(False)
 
 
-class OpsisApp(App[None]):
+class OpsisApp(OpsisGuide, App[None]):
     CSS = """
     Screen { layout: vertical; }
     #ui-header, #ui-steps, #ui-health, #ui-alert, #ui-inner, #ui-gpu, #ui-timing, #ui-message {
@@ -260,7 +261,8 @@ class OpsisApp(App[None]):
     ]
 
     def __init__(self, config: dict[str, Any]) -> None:
-        super().__init__()
+        OpsisGuide.__init__(self, config)
+        App.__init__(self)
         self.config = dict(config)
         self.controller = Controller(config)
         self.marked: set[str] = set()
