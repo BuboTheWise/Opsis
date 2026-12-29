@@ -91,138 +91,26 @@ def strip_singing(text: str) -> str:
     return cleaned or "Quiet closed-mouth expression, lips closed."
 
 
-def _walk_dirs(start: Path, *, limit: int = 8) -> list[Path]:
-    dirs: list[Path] = []
-    try:
-        current = Path(start).resolve()
-    except (OSError, ValueError, RuntimeError):
-        current = Path(start)
-    for _ in range(max(1, limit)):
-        dirs.append(current)
-        if current.parent == current:
-            break
-        current = current.parent
-    return dirs
-
-
-def find_props_bible_path(board: dict[str, Any], storyboard_dir: Path) -> Path | None:
-    """Locate props.json from the storyboard directory, never from cwd."""
+def load_props_bible(board: dict[str, Any], storyboard_dir: Path) -> dict[str, Any]:
     candidates: list[Path] = []
     declared = board.get("props_bible")
     if isinstance(declared, str) and declared.strip():
-        declared_path = Path(declared).expanduser()
-        if declared_path.is_absolute():
-            candidates.append(declared_path)
-        else:
-            candidates.append(Path(storyboard_dir) / declared_path)
+        candidates.append(storyboard_dir / declared)
+        candidates.append(Path(declared))
     candidates.extend([
-        Path(storyboard_dir) / "props.json",
-        Path(storyboard_dir) / "props" / "props.json",
+        storyboard_dir / "props.json",
+        storyboard_dir / "props" / "props.json",
+        storyboard_dir.parent.parent.parent.parent / "props" / "props.json",
     ])
-    for folder in _walk_dirs(Path(storyboard_dir)):
-        candidates.append(folder / "props" / "props.json")
-        candidates.append(folder / "props.json")
-    seen: set[Path] = set()
     for path in candidates:
-        try:
-            resolved = path.resolve()
-        except (OSError, ValueError, RuntimeError):
-            resolved = path
-        if resolved in seen:
-            continue
-        seen.add(resolved)
         if path.is_file():
-            return path
-    return None
-
-
-def load_props_bible(board: dict[str, Any], storyboard_dir: Path) -> dict[str, Any]:
-    path = find_props_bible_path(board, storyboard_dir)
-    if path is None:
-        return {}
-    try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return doc if isinstance(doc, dict) else {}
-
-
-def _prop_basename(value: Any) -> str:
-    return Path(str(value).replace("\\", "/")).name.lower()
-
-
-def _knife_ref_candidates(shot: dict[str, Any], bible: dict[str, Any]) -> list[str]:
-    refs: list[str] = []
-    declared = shot.get("knife_reference")
-    if isinstance(declared, str) and declared.strip():
-        refs.append(declared.strip())
-    props = bible.get("props") if isinstance(bible.get("props"), dict) else {}
-    for entry in props.values():
-        if not isinstance(entry, dict):
-            continue
-        blob = " ".join(str(entry.get(key) or "") for key in ("id", "name", "reference", "image"))
-        if "machaira" not in blob.lower() and "crossdraw" not in blob.lower() and "knife" not in blob.lower():
-            continue
-        for key in ("reference", "image", "path", "file"):
-            value = entry.get(key)
-            if isinstance(value, str) and value.strip():
-                refs.append(value.strip())
-    refs.append("props/references/claudia-machaira-crossdraw.jpg")
-    out: list[str] = []
-    for ref in refs:
-        if ref not in out:
-            out.append(ref)
-    return out
-
-
-def _resolve_knife_reference(
-    shot: dict[str, Any],
-    bible: dict[str, Any],
-    storyboard_dir: Path,
-    bible_path: Path | None,
-) -> tuple[str | None, Path | None]:
-    from opsis.keyframes import resolve_storyboard_file
-
-    bases = [Path(storyboard_dir)]
-    if bible_path is not None:
-        bases.append(Path(bible_path).resolve().parent)
-        bases.append(Path(bible_path).resolve().parent.parent)
-    for ref in _knife_ref_candidates(shot, bible):
-        for folder in bases:
-            found = resolve_storyboard_file(ref, folder)
-            if found is not None:
-                return ref, found
-            relative = Path(ref)
-            if not relative.is_absolute():
-                candidate = folder / relative
-                if candidate.is_file():
-                    return ref, candidate.resolve()
-    return None, None
-
-
-def _prop_images_include_file(
-    items: list[Any],
-    target: Path | None,
-    storyboard_dir: Path,
-    bible_path: Path | None,
-) -> bool:
-    from opsis.keyframes import resolve_storyboard_file
-
-    target_name = target.name.lower() if target is not None else ""
-    bases = [Path(storyboard_dir)]
-    if bible_path is not None:
-        bases.append(Path(bible_path).resolve().parent)
-    for item in items:
-        name = _prop_basename(item)
-        if target_name and name == target_name:
-            return True
-        if "crossdraw" in name or "machaira" in name:
-            return True
-        for base in bases:
-            found = resolve_storyboard_file(item, base) if isinstance(item, (str, Path)) else None
-            if found is not None and target is not None and found == target:
-                return True
-    return False
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(doc, dict):
+                return doc
+    return {}
 
 
 def grip_phrases(shot: dict[str, Any], bible: dict[str, Any]) -> list[str]:
@@ -259,7 +147,6 @@ def apply_continuity_to_shot(
     bible: dict[str, Any],
     *,
     storyboard_dir: str | Path | None = None,
-    bible_path: str | Path | None = None,
 ) -> None:
     """Rewrite composed prompts and negatives in place."""
     s2v = shot_is_s2v(shot)
@@ -298,20 +185,18 @@ def apply_continuity_to_shot(
         key_composed = _append_once(key_composed, KNIFE_PHRASE)
         props = shot.get("prop_images")
         items = [props] if isinstance(props, str) else list(props or [])
-        recorded = (shot.get("_opsis") or {}).get("storyboard_dir")
-        if storyboard_dir is not None:
-            base = Path(storyboard_dir)
-        elif recorded:
-            base = Path(str(recorded))
-        else:
-            base = Path(".")
-        bible_file = Path(bible_path) if bible_path is not None else find_props_bible_path(board, base)
-        ref, resolved = _resolve_knife_reference(shot, bible, base, bible_file)
-        if not _prop_images_include_file(items, resolved, base, bible_file):
-            attach = ref or shot.get("knife_reference") or "props/references/claudia-machaira-crossdraw.jpg"
-            if attach not in items:
-                items.append(attach)
-        shot["prop_images"] = items
+        # Keep any prop references the shot already lists. Never inject a
+        # hardcoded project-specific path; a missing knife ref is a lint error.
+        if not items:
+            ref = shot.get("knife_reference")
+            if isinstance(ref, str) and ref.strip():
+                from opsis.keyframes import resolve_storyboard_file, storyboard_base_dir
+
+                base = storyboard_base_dir(shot, storyboard_dir)
+                if resolve_storyboard_file(ref.strip(), base) is not None:
+                    items.append(ref.strip())
+        if items:
+            shot["prop_images"] = items
 
     for grip in grip_phrases(shot, bible):
         composed = _append_once(composed, grip)
@@ -345,7 +230,6 @@ def apply_continuity_to_shot(
 
 def apply_continuity(board: dict[str, Any], *, storyboard_dir: str | Path, personas: dict[str, Any] | None = None) -> dict[str, Any]:
     base = Path(storyboard_dir)
-    bible_path = find_props_bible_path(board, base)
     bible = load_props_bible(board, base)
     personas = personas or {}
     for shot in board.get("shots") or []:
@@ -357,7 +241,6 @@ def apply_continuity(board: dict[str, Any], *, storyboard_dir: str | Path, perso
             persona if isinstance(persona, dict) else None,
             bible,
             storyboard_dir=base,
-            bible_path=bible_path,
         )
     return board
 
@@ -392,11 +275,23 @@ def lint_storyboard(board: dict[str, Any], *, storyboard_dir: str | Path | None 
         if knife_flagged(shot):
             props = shot.get("prop_images") or []
             items = [props] if isinstance(props, str) else list(props)
-            if not any("crossdraw" in str(p) or "machaira" in str(p).lower() for p in items):
+            knife_ref = shot.get("knife_reference")
+            if isinstance(knife_ref, str) and knife_ref.strip() and knife_ref.strip() not in items:
+                items.append(knife_ref.strip())
+            if not items:
                 errors.append(
                     f"{sid}: knife is visible or used; attach the crossdraw prop reference image "
                     "and describe it as 'a single sheathed knife worn horizontally'."
                 )
+            else:
+                from opsis.keyframes import resolve_prop_images
+
+                _, missing = resolve_prop_images({"prop_images": items}, storyboard_dir)
+                if missing:
+                    errors.append(
+                        f"{sid}: prop reference image not found: {', '.join(missing)}; "
+                        "check prop_images relative to the storyboard directory"
+                    )
         handoff = shot.get("prop_handoff")
         if handoff is not None:
             if not isinstance(handoff, dict) or not all(str(handoff.get(k) or "").strip() for k in ("giver", "receiver", "prop")):

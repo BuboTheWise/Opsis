@@ -401,11 +401,6 @@ def init_queue(
         doc = load_json(source)
     board = copy.deepcopy(validate_storyboard(doc))
     _validate_ids(board)
-    from opsis.storyboard import prepare_board
-
-    # Apply continuity before snapshotting so knife/prop paths resolve from the
-    # original storyboard directory, not from a later worker cwd or queue dir.
-    board, _ = prepare_board(board, storyboard_dir=source.resolve().parent, persona=persona, look=look)
     selected, preview = select_preview_shots(board, test_count=test_count, shot_ids=shot_ids)
     quality = normalize_quality(quality if quality is not None else board.get("quality"))
     if max_attempts < 1:

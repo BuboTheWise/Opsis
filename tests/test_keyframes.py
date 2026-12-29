@@ -235,17 +235,12 @@ def _nested_prop_project(project: Path) -> tuple[Path, Path, Path]:
     refs = project / "props" / "references"
     first = _image(refs / "utility-knife-crop.jpg")
     second = _image(refs / "crossdraw-knife.jpg")
-    (project / "props" / "props.json").write_text(
-        json.dumps({"props": {"crossdraw": {"id": "crossdraw", "reference": "references/crossdraw-knife.jpg"}}}),
-        encoding="utf-8",
-    )
     board = {
         "schema": "opsis-storyboard/1",
         "fps": 24,
         "width": 160,
         "height": 96,
         "duration_s": 1.0,
-        "props_bible": "../../../../props/props.json",
         "shots": [{
             "id": "shot-001",
             "start_s": 0.0,

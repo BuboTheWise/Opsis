@@ -88,31 +88,44 @@ def test_prop_handoff_and_knife_and_grip(tmp_path: Path) -> None:
     assert "handing it back" in shot["composed_negative_prompt"]
     assert "morphing props" in shot["composed_negative_prompt"]
     assert any("crossdraw" in str(p) for p in shot["prop_images"])
-    assert shot["prop_images"].count("props/references/claudia-machaira-crossdraw.jpg") <= 1
+    assert shot["prop_images"] == ["props/references/claudia-machaira-crossdraw.jpg"]
 
 
-def test_knife_continuity_does_not_append_unresolved_default_path(tmp_path: Path) -> None:
+def test_knife_continuity_keeps_listed_prop_images(tmp_path: Path) -> None:
     refs = tmp_path / "props" / "references"
     refs.mkdir(parents=True)
     (refs / "crossdraw-knife.jpg").write_bytes(b"knife")
     story = tmp_path / "tracks" / "song" / "video" / "cut"
     story.mkdir(parents=True)
+    listed = ["../../../../props/references/crossdraw-knife.jpg"]
     board = _board({
         "uses_knife": True,
         "knife_visible": True,
-        "prop_images": ["../../../../props/references/crossdraw-knife.jpg"],
+        "prop_images": listed,
         "keyframe_prompt": "a single sheathed knife worn horizontally",
     })
-    board["props_bible"] = "../../../../props/props.json"
-    (tmp_path / "props" / "props.json").write_text("{}", encoding="utf-8")
     prepared, _ = prepare_board(board, storyboard_dir=story, persona="claudia")
-    props = prepared["shots"][0]["prop_images"]
-    assert props == ["../../../../props/references/crossdraw-knife.jpg"]
+    assert prepared["shots"][0]["prop_images"] == listed
     from opsis.keyframes import resolve_prop_images
 
     found, missing = resolve_prop_images(prepared["shots"][0], story)
     assert missing == []
     assert found == [(refs / "crossdraw-knife.jpg").resolve()]
+    assert lint_storyboard(board, storyboard_dir=story) == []
+
+
+def test_lint_fails_when_knife_prop_reference_is_missing(tmp_path: Path) -> None:
+    board = _board({
+        "uses_knife": True,
+        "knife_visible": True,
+        "knife_reference": "props/references/missing-crossdraw.jpg",
+        "keyframe_prompt": "a single sheathed knife worn horizontally",
+    })
+    errors = lint_storyboard(board, storyboard_dir=tmp_path)
+    assert any("prop reference image not found" in err for err in errors)
+    prepared, _ = prepare_board(board, storyboard_dir=tmp_path, persona="claudia")
+    # Render must not invent a hardcoded fallback path.
+    assert not prepared["shots"][0].get("prop_images")
 
 
 def test_lint_prescriptive_errors(tmp_path: Path) -> None:
