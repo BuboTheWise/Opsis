@@ -467,7 +467,8 @@ PROP_LIMIT_ROWS = (
         "reliability": "not yet",
         "workaround": "Cut on the action; show the before state and the after state in separate shots.",
         "pattern": re.compile(
-            r"\b(cuts?|cutting|slices?|carves?|sheath(?:es|ing)?|unsheath\w*|ties?|unscrews?)\b|draws? the (knife|blade)",
+            r"\b(cuts?|cutting|slices?|slicing|carves?|carving|sheathes|sheathing|unsheath\w*|ties|tying|unscrews?|unscrewing)\b"
+            r"|draws? the (knife|blade)",
             re.IGNORECASE,
         ),
     },
@@ -484,9 +485,22 @@ PROP_LIMIT_ROWS = (
 )
 
 
-def _hero_prop_ids(shot: dict[str, Any], bible: dict[str, Any]) -> list[str]:
+FIGURATIVE_RE = re.compile(
+    r"\bcut(?:s|ting)? through the (?:darkness|night|gloom|shadows?|air)\b"
+    r"|\bsheath of (?:light|darkness|cloud)\b",
+    re.IGNORECASE,
+)
+STATIC_PROP_STATES = {"worn", "resting"}
+N2_VERB_RE = re.compile(
+    r"\b(cuts?|cutting|slices?|slicing|carves?|carving|sheathes|sheathing|unsheath\w*|ties|tying|unscrews?|unscrewing)\b"
+    r"|draws? the (knife|blade)",
+    re.IGNORECASE,
+)
+
+
+def _hero_props(shot: dict[str, Any], bible: dict[str, Any]) -> list[dict[str, Any]]:
     props_map = bible.get("props") if isinstance(bible.get("props"), dict) else {}
-    found: list[str] = []
+    found: list[dict[str, Any]] = []
     for item in shot.get("props") or []:
         if not isinstance(item, dict):
             continue
@@ -494,8 +508,53 @@ def _hero_prop_ids(shot: dict[str, Any], bible: dict[str, Any]) -> list[str]:
         prop = props_map.get(prop_id) if isinstance(props_map.get(prop_id), dict) else {}
         role = item.get("role") if item.get("role") in {"hero", "supporting", "background"} else prop.get("tier")
         if role == "hero" and prop_id:
-            found.append(prop_id)
+            found.append({
+                "id": prop_id,
+                "state": item.get("state") if isinstance(item.get("state"), str) else None,
+                "prop": prop,
+            })
     return found
+
+
+def _prop_aliases(prop_id: str, prop: dict[str, Any]) -> list[str]:
+    names = [prop_id, prop_id.replace("-", " ")]
+    if isinstance(prop.get("name"), str) and prop["name"].strip():
+        names.append(prop["name"].strip())
+    for label in prop.get("detect_labels") or []:
+        if isinstance(label, str) and label.strip():
+            names.append(label.strip())
+    # Longer names first so "fixed-blade knife" wins over "knife".
+    unique: list[str] = []
+    for name in sorted(set(names), key=len, reverse=True):
+        if name and name not in unique:
+            unique.append(name)
+    return unique
+
+
+def _alias_pattern(aliases: list[str]) -> re.Pattern[str] | None:
+    if not aliases:
+        return None
+    parts = [re.escape(alias) for alias in aliases]
+    return re.compile(r"\b(?:" + "|".join(parts) + r")\b", re.IGNORECASE)
+
+
+def _clause_around(text: str, start: int, end: int) -> str:
+    left = max(text.rfind(".", 0, start), text.rfind(";", 0, start), text.rfind(",", 0, start))
+    rights = [pos for pos in (text.find(".", end), text.find(";", end), text.find(",", end)) if pos != -1]
+    right = min(rights) if rights else len(text)
+    return text[left + 1:right]
+
+
+def _n2_targets_prop(text: str, aliases: list[str]) -> bool:
+    alias_re = _alias_pattern(aliases)
+    if alias_re is None:
+        return False
+    cleaned = FIGURATIVE_RE.sub(" ", text)
+    for match in N2_VERB_RE.finditer(cleaned):
+        clause = _clause_around(cleaned, match.start(), match.end())
+        if alias_re.search(clause):
+            return True
+    return False
 
 
 def prop_limit_advisories(board: dict[str, Any], *, storyboard_dir: str | Path | None = None) -> list[str]:
@@ -515,20 +574,28 @@ def prop_limit_advisories(board: dict[str, Any], *, storyboard_dir: str | Path |
     for shot in board.get("shots") or []:
         if not isinstance(shot, dict):
             continue
-        hero_ids = _hero_prop_ids(shot, bible)
-        if not hero_ids:
+        heroes = _hero_props(shot, bible)
+        if not heroes:
             continue
-        text = _text(shot, "keyframe_prompt", "motion_prompt", "acting_beats")
+        text = FIGURATIVE_RE.sub(" ", _text(shot, "keyframe_prompt", "motion_prompt", "acting_beats"))
         sid = str(shot.get("id") or "?")
         for row in PROP_LIMIT_ROWS:
-            matched = bool(row["pattern"].search(text))
-            if row.get("needs_motion") and not motion.search(text):
-                matched = False
-            if row["id"] == "N3" and isinstance(shot.get("prop_handoff"), dict):
-                matched = True
-            if not matched:
-                continue
-            for prop_id in hero_ids:
+            for hero in heroes:
+                prop_id = str(hero["id"])
+                aliases = _prop_aliases(prop_id, hero.get("prop") or {})
+                if row["id"] == "N2":
+                    matched = _n2_targets_prop(text, aliases)
+                    state = str(hero.get("state") or "").strip().lower()
+                    if state in STATIC_PROP_STATES and not matched:
+                        matched = False
+                else:
+                    matched = bool(row["pattern"].search(text))
+                    if row.get("needs_motion") and not motion.search(text):
+                        matched = False
+                    if row["id"] == "N3" and isinstance(shot.get("prop_handoff"), dict):
+                        matched = True
+                if not matched:
+                    continue
                 advisories.append(
                     f"{sid}: warning: hero prop {prop_id} asks for {row['capability']} "
                     f"(docs/PROP-LIMITS.md row {row['id']}, {row['reliability']}). "
