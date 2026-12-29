@@ -113,11 +113,13 @@ def test_wangp_continuation_settings_use_video_source() -> None:
     }
     board = _board([shot])
     settings = wangp_settings_for_shot(shot, board, quality="draft")
-    assert settings["image_prompt_type"] == "VE"
+    assert settings["model_type"] == "ti2v_2_2"
+    assert settings["image_prompt_type"] == "V"
     assert settings["video_source"] == "/tmp/prev.mp4"
     assert settings["sliding_window_overlap"] == 1
     assert settings["sliding_window_size"] == 81
     assert "image_start" not in settings
+    assert "image_end" not in settings
 
 
 def test_produce_chained_scene_resume_and_segment_retry(tmp_path: Path) -> None:
@@ -235,4 +237,5 @@ def test_tui_collapses_chained_scene_to_one_row(tmp_path: Path) -> None:
     ids = [item["id"] for item in state["items"]]
     assert ids == ["shot-001", "shot-003"]
     assert state["items"][0]["duration_s"] == 4.0
-    assert state["items"][0]["segment_progress"] == "seg 1/2"
+    # Default dashboard backend is wangp-cli. A 4 s chained scene fits one draft window.
+    assert state["items"][0]["segment_progress"] == "seg 1/1"

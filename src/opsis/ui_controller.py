@@ -203,6 +203,19 @@ def build_command(
         add_events(argv, "produce")
         return argv
 
+    if action == "pilot":
+        argv.extend([
+            "produce", str(Path(config["input"]).resolve()),
+            "--out-dir", str(out_dir),
+            "--backend", backend,
+            "--pilot",
+        ])
+        add_profile(argv)
+        add_audio(argv)
+        argv.extend(["--quality", quality])
+        add_events(argv, "produce")
+        return argv
+
     if action != "start":
         raise ValueError(f"unknown action: {action}")
 

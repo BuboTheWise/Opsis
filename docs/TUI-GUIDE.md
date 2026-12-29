@@ -292,7 +292,7 @@ Remember: `q` leaves the GPU working. `x` stops it.
 
 1. Merge two adjacent slots: `opsis scene merge shots.json --shots 012,013`
 2. Open the dashboard on that storyboard. Produce shows the scene as one row.
-3. Press `3`, then `s`. The status reads `seg 1/2`, then `seg 2/2` (draft may use more windows).
+3. Press `3`, then `s`. If this is the first produce of a storyboard with chained scenes, the dashboard asks whether to pilot the first chained scene. The status uses the planned window count, for example `seg 1/3` on a 14.88 s draft scene.
 4. If the machine stops, reopen the same `opsis tui` command and press `s`. Finished segments stay on disk.
 
 ## If something looks stuck

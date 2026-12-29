@@ -8,7 +8,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-from opsis.backends import VideoBackend, WanGPCliBackend, unknown_wangp_model, wangp_qa_expectations
+from opsis.backends import (
+    VideoBackend,
+    WanGPCliBackend,
+    shot_model_for_quality,
+    unknown_wangp_model,
+    wangp_qa_expectations,
+)
 from opsis.provenance import redact_text, safe_relpath, sha256_file
 from opsis.qa import collect_qa_stats, evaluate_scene_joins, evaluate_shot, format_qa_failures
 from opsis.scenes import (
@@ -29,11 +35,25 @@ def _joined_clip(shots_dir: Path, scene_id: str, attempt: int) -> Path:
     return shots_dir / f"{scene_id}-a{attempt}.mp4"
 
 
+def _engine_uses_video_continuation(engine: VideoBackend) -> bool:
+    if isinstance(engine, WanGPCliBackend):
+        return True
+    return bool(getattr(engine, "supports_video_continuation", False))
+
+
+def _segment_model(shot: dict[str, Any], quality: str) -> str:
+    return shot_model_for_quality(shot, quality)
+
+
 def _existing_passed_segment(
     previous: dict[str, Any],
     out: Path,
     scene_id: str,
     index: int,
+    *,
+    board: dict[str, Any] | None = None,
+    quality: str | None = None,
+    engine: VideoBackend | None = None,
 ) -> Path | None:
     scenes = previous.get("scenes") if isinstance(previous.get("scenes"), dict) else {}
     rec = scenes.get(scene_id) if isinstance(scenes, dict) else None
@@ -51,6 +71,17 @@ def _existing_passed_segment(
             expected = seg.get("sha256")
             if expected and sha256_file(path) != expected:
                 return None
+            # Continuation clips from the failed draft run were marked passed
+            # while already near-black. Re-check before reuse.
+            if index > 1 and board is not None:
+                qa = evaluate_shot(path, shot={"id": scene_id})
+                codes = set(qa.get("failure_codes") or [])
+                stats = qa.get("frames") or {}
+                mean_luma = stats.get("mean_luma")
+                if codes.intersection({"BLACK_FRAMES", "INVALID_VIDEO"}):
+                    return None
+                if isinstance(mean_luma, (int, float)) and float(mean_luma) < 8.0:
+                    return None
             return path
         return None
     return None
@@ -75,7 +106,8 @@ def render_chained_scene(
     """Render, QA, and join one chained scene. Checkpoints are the caller's job."""
     scene_id = str(scene["id"])
     backend_name = str(getattr(engine, "name", "mock"))
-    segments_plan = plan_scene_segments(scene, quality=quality, backend=backend_name, board=board)
+    plan_backend = "wangp-cli" if _engine_uses_video_continuation(engine) else backend_name
+    segments_plan = plan_scene_segments(scene, quality=quality, backend=plan_backend, board=board)
     head = copy.deepcopy(scene["shots"][0])
     completed: list[dict[str, Any]] = []
     attempts: list[dict[str, Any]] = []
@@ -93,7 +125,12 @@ def render_chained_scene(
 
     for plan in segments_plan:
         index = int(plan["index"])
-        reused_path = _existing_passed_segment(previous, out, scene_id, index) if resume else None
+        reused_path = (
+            _existing_passed_segment(
+                previous, out, scene_id, index, board=board, quality=quality, engine=engine,
+            )
+            if resume else None
+        )
         if reused_path is not None:
             passed_paths.append(reused_path)
             completed.append({
@@ -120,6 +157,10 @@ def render_chained_scene(
         shot["_chained_scene"] = True
         shot["_segment_index"] = index
         shot["_segment_count"] = len(segments_plan)
+        shot["model"] = _segment_model(owner, quality)
+        if owner.get("draft_model"):
+            shot["draft_model"] = owner.get("draft_model")
+        segment_model = shot["model"]
         if plan.get("frames"):
             shot["_window_frames"] = int(plan["frames"])
         if owner.get("mock_fail_segment") is not None:
@@ -127,6 +168,9 @@ def render_chained_scene(
             shot["mock_fail_segment_until_attempt"] = owner.get("mock_fail_segment_until_attempt")
             shot["mock_fail_mode"] = owner.get("mock_fail_mode") or "black"
         # Head-level mock flags apply to every segment unless a segment index is named.
+        if scene["shots"][0].get("mock_fail_video_continuation"):
+            shot["mock_fail_video_continuation"] = True
+            shot["mock_fail_mode"] = scene["shots"][0].get("mock_fail_mode") or shot.get("mock_fail_mode") or "black"
         if scene["shots"][0].get("mock_fail_segment") is not None:
             shot["mock_fail_segment"] = scene["shots"][0].get("mock_fail_segment")
             shot["mock_fail_segment_until_attempt"] = scene["shots"][0].get("mock_fail_segment_until_attempt")
@@ -134,6 +178,7 @@ def render_chained_scene(
 
         passed_path: Path | None = None
         best_path: Path | None = None
+        force_last_frame = False
         for local_attempt in range(1, max_attempts + 1):
             attempt = local_attempt
             dest = _segment_clip(shots_dir, scene_id, index, attempt)
@@ -146,16 +191,11 @@ def render_chained_scene(
 
             if index > 1:
                 prev = passed_paths[-1]
-                keyframe = None
-                from opsis.backends import attach_shot_media
-
-                attach_shot_media(shot, board, out, audio_fallback=audio)
-                keyframe = (shot.get("_attachments") or {}).get("image_start")
-                if isinstance(engine, WanGPCliBackend):
+                use_video = _engine_uses_video_continuation(engine) and not force_last_frame
+                if use_video:
                     shot["_continuation"] = {
                         "mode": "video",
                         "video_source": str(prev.resolve()),
-                        "image_end": keyframe,
                     }
                     continuation_mode = "video_source"
                 else:
@@ -177,17 +217,19 @@ def render_chained_scene(
 
             if (
                 index > 1
-                and isinstance(engine, WanGPCliBackend)
+                and _engine_uses_video_continuation(engine)
+                and continuation_mode == "video_source"
                 and (not rendered.ok or not tmp.exists())
             ):
-                # Fall back to last-frame i2v when overlapping continuation fails.
                 last_png = shots_dir / f"{scene_id}-seg{index:02d}-start.png"
                 extract_last_frame(passed_paths[-1], last_png)
                 shot["_continuation"] = {"mode": "last_frame", "image_start": str(last_png)}
+                shot.setdefault("_attachments", {})["image_start"] = str(last_png)
                 continuation_mode = "last_frame"
+                force_last_frame = True
                 rendered = engine.render_shot(shot, tmp, attempt, board)
 
-            if tmp.exists() and index > 1 and isinstance(engine, WanGPCliBackend):
+            if tmp.exists() and index > 1 and _engine_uses_video_continuation(engine) and continuation_mode == "video_source":
                 trimmed = dest.with_name(dest.stem + ".cont.tmp.mp4")
                 try:
                     trim_continuation_prefix(tmp, passed_paths[-1], trimmed)
@@ -244,7 +286,15 @@ def render_chained_scene(
                 "backend_detail": rendered.detail,
                 "wall_s": round(time.time() - started, 1),
                 "continuation": continuation_mode if index > 1 else "i2v",
+                "model": segment_model,
+                "model_type": None,
             }
+            try:
+                from opsis.backends import wangp_model_type_for
+
+                record["model_type"] = wangp_model_type_for(shot, quality)
+            except Exception:  # noqa: BLE001
+                record["model_type"] = None
             attempts.append(record)
             if dest.exists():
                 best_path = dest
@@ -253,7 +303,19 @@ def render_chained_scene(
                 break
             if unknown_model is not None:
                 break
-            shot = adjust_failed(shot, local_attempt, list(qa.get("failure_codes") or []))
+            codes = [str(c) for c in (qa.get("failure_codes") or [])]
+            if (
+                index > 1
+                and continuation_mode == "video_source"
+                and any(code in {"BLACK_FRAMES", "INVALID_VIDEO"} for code in codes)
+            ):
+                force_last_frame = True
+                print(
+                    f"[opsis] {scene_id} seg {index}: {', '.join(codes)}; "
+                    f"next attempt uses last-frame i2v on {segment_model}",
+                    file=sys.stderr, flush=True,
+                )
+            shot = adjust_failed(shot, local_attempt, codes)
             last_error = ", ".join(str(c) for c in (qa.get("failure_details") or qa.get("failure_codes") or [])) or "render failed"
 
         if passed_path is None:

@@ -118,6 +118,70 @@ def _append_hint_once(text: str, phrase: str) -> str:
     return (text.rstrip() + " " + phrase).strip()
 
 
+def _pilot_report(
+    scene_state: dict[str, Any],
+    attempts: list[dict[str, Any]],
+    board: dict[str, Any],
+    quality: str,
+    backend_name: str,
+) -> dict[str, Any]:
+    from opsis.scenes import group_scenes, plan_scene_segments
+
+    walls = [
+        float(a["wall_s"])
+        for a in attempts
+        if isinstance(a, dict) and isinstance(a.get("wall_s"), (int, float)) and a.get("segment") != "joined"
+    ]
+    scene_id = next(iter(scene_state), None)
+    rec = scene_state.get(scene_id) if scene_id else None
+    units = 0
+    for scene in group_scenes(board):
+        units += max(1, len(plan_scene_segments(scene, quality=quality, backend=backend_name, board=board)))
+    done = 0
+    if isinstance(rec, dict):
+        done = sum(1 for seg in (rec.get("segments") or []) if isinstance(seg, dict) and seg.get("status") == "passed")
+    mean = (sum(walls) / len(walls)) if walls else None
+    projected = round(mean * units, 1) if mean is not None else None
+    qa_rows = []
+    for a in attempts:
+        if not isinstance(a, dict) or a.get("segment") == "joined":
+            continue
+        qa_rows.append({
+            "segment": a.get("segment"),
+            "attempt": a.get("attempt"),
+            "status": a.get("status"),
+            "failure_codes": a.get("failure_codes") or [],
+            "qa_stats": a.get("qa_stats") or {},
+            "wall_s": a.get("wall_s"),
+            "model": a.get("model"),
+        })
+    return {
+        "scene_id": scene_id,
+        "status": (rec or {}).get("status") if isinstance(rec, dict) else None,
+        "segments": qa_rows,
+        "wall_s": round(sum(walls), 1) if walls else None,
+        "mean_segment_wall_s": None if mean is None else round(mean, 1),
+        "planned_units": units,
+        "projected_full_run_s": projected,
+    }
+
+
+def format_pilot_report(report: dict[str, Any]) -> str:
+    lines = [
+        f"[opsis] pilot scene {report.get('scene_id')}: {report.get('status')}",
+        f"[opsis] pilot wall {report.get('wall_s')} s; projected full run {report.get('projected_full_run_s')} s",
+    ]
+    for row in report.get("segments") or []:
+        stats = row.get("qa_stats") or {}
+        lines.append(
+            f"[opsis]   seg {row.get('segment')} attempt {row.get('attempt')} "
+            f"{row.get('status')} model {row.get('model')} wall {row.get('wall_s')} s "
+            f"black {stats.get('black_ratio')} luma {stats.get('mean_luma')}"
+        )
+    lines.append("[opsis] confirm to continue the rest of the storyboard, or stop here")
+    return "\n".join(lines)
+
+
 def _adjust_failed_shot(shot: dict[str, Any], attempt: int, codes: list[str]) -> dict[str, Any]:
     updated = copy.deepcopy(shot)
     updated["seed"] = int(shot.get("seed") or 0) + 9973 * attempt
@@ -177,6 +241,7 @@ def produce(
     capable_only: bool = False,
     allow_5b_fallback: bool = False,
     worker_render: bool = False,
+    pilot: bool = False,
 ) -> tuple[dict[str, Any], int]:
     out = Path(out_dir)
     from opsis.run_guard import clear_produce_lock, write_produce_lock
@@ -211,6 +276,7 @@ def produce(
             capable_only=capable_only,
             allow_5b_fallback=allow_5b_fallback,
             worker_render=worker_render,
+            pilot=pilot,
         )
     finally:
         clear_produce_lock(out)
@@ -244,6 +310,7 @@ def _produce_locked(
     capable_only: bool = False,
     allow_5b_fallback: bool = False,
     worker_render: bool = False,
+    pilot: bool = False,
 ) -> tuple[dict[str, Any], int]:
     from opsis.storyboard import prepare_board
     from opsis.contact_sheet import auto_contact_sheet, read_manifest, relative_location
@@ -292,6 +359,20 @@ def _produce_locked(
         forced = {str(shot["id"]) for shot in chosen_rerender}
 
     selected_shots, preview = select_preview_shots(board, test_count=test_count, shot_ids=shot_ids)
+    if pilot:
+        from opsis.scenes import group_scenes
+
+        chained = [scene for scene in group_scenes(board) if scene.get("chained")]
+        if not chained:
+            raise ShotSelectionError("--pilot needs a storyboard with at least one chained scene")
+        first = chained[0]
+        selected_shots = [shot for shot in board["shots"] if str(shot["id"]) in set(first["shot_ids"])]
+        preview = {
+            "mode": "pilot",
+            "requested": first["id"],
+            "shot_ids": [str(shot["id"]) for shot in selected_shots],
+        }
+        assemble = False
     prev_preview = previous.get("preview") if incremental else None
     if incremental and test_count is None and not shot_ids and isinstance(prev_preview, dict):
         prev_ids = [str(x) for x in prev_preview.get("shot_ids") or []]
@@ -980,6 +1061,7 @@ def _produce_locked(
             "selected_clips": selected_records(),
             "scenes": scene_state,
             "run_settings": run_settings,
+            "pilot": _pilot_report(scene_state, attempts, board, quality, engine.name) if pilot else None,
             "lyrics": lyrics_report or {"requested": bool(burn_lyrics), "burned": False},
             "hardware_selection": {
                 "profile": selection.get("profile"),

@@ -13,6 +13,7 @@ from opsis.schema import SchemaError, validate_storyboard
 WARN_SCENE_S = 16.0
 I2V_OVERLAP_FRAMES = 1
 WAN22_FPS = 16
+MIN_CONTINUE_FRAMES = 17
 
 
 class SceneError(ValueError):
@@ -279,9 +280,16 @@ def plan_scene_segments(
             new_frames = frames
         else:
             remaining = total_frames - produced
-            new_frames = min(window - overlap, remaining)
-            frames = _align_4n1(new_frames + overlap)
-            new_frames = frames - overlap
+            # A leftover of a few frames becomes a 5-frame WanGP window. That
+            # request is shorter than the source clip, trim_continuation_prefix
+            # keeps the untrimmed source+tail, and QA fails DURATION_MISMATCH.
+            if remaining < MIN_CONTINUE_FRAMES:
+                new_frames = remaining
+                frames = _align_4n1(max(MIN_CONTINUE_FRAMES, new_frames + overlap))
+            else:
+                new_frames = min(window - overlap, remaining)
+                frames = _align_4n1(new_frames + overlap)
+                new_frames = frames - overlap
         start_frame = produced
         produced = min(total_frames, produced + new_frames)
         start_s = float(scene["start_s"]) + start_frame / float(WAN22_FPS)
@@ -331,6 +339,30 @@ def extract_last_frame(video: Path, dest: Path) -> Path:
     return dest
 
 
+def _probe_frame_count(path: Path) -> int | None:
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-select_streams", "v:0",
+                "-count_frames",
+                "-show_entries", "stream=nb_read_frames,nb_frames",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                str(path),
+            ],
+            check=False, capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if line.isdigit() and int(line) > 0:
+            return int(line)
+    return None
+
+
 def probe_duration_s(path: Path) -> float | None:
     try:
         proc = subprocess.run(
@@ -358,7 +390,14 @@ def trim_continuation_prefix(merged: Path, source: Path, dest: Path) -> Path:
     out_dur = probe_duration_s(merged) or 0.0
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.stem + ".trim.tmp.mp4")
-    if out_dur > src_dur + 0.25:
+    src_frames = _probe_frame_count(source)
+    out_frames = _probe_frame_count(merged)
+    longer = False
+    if src_frames and out_frames:
+        longer = out_frames > src_frames + 2
+    elif out_dur > src_dur + 0.15:
+        longer = True
+    if longer:
         _run_ffmpeg([
             "ffmpeg", "-y", "-v", "error",
             "-ss", f"{src_dur:.3f}",
@@ -429,21 +468,44 @@ def apply_continuation_settings(
         settings["video_length"] = int(shot["_window_frames"])
     if not cont:
         return settings
+    from opsis.backends import (
+        model_supports_end_image,
+        model_supports_video_continuation,
+        shot_model_for_quality,
+        wangp_model_type_for,
+    )
+
+    # Keep the quality preset model. Never escalate a draft 5B window to 14B.
+    model_type = wangp_model_type_for(shot, quality)
+    settings["model_type"] = model_type
+    shot_model = shot_model_for_quality(shot, quality)
+    settings["_opsis_model"] = shot_model
     mode = str(cont.get("mode") or "video")
-    if mode == "video" and cont.get("video_source"):
+    use_video = (
+        mode == "video"
+        and cont.get("video_source")
+        and model_supports_video_continuation(model_type)
+    )
+    if use_video:
         settings.pop("image_start", None)
+        settings.pop("image_end", None)
         settings["video_source"] = str(cont["video_source"])
         prompt_type = "V"
-        if cont.get("image_end"):
+        # End images are legal only on i2v_2_2, and only when they are a real
+        # later target. The scene opening keyframe pulls the window backward
+        # and is never used here.
+        if cont.get("image_end") and model_supports_end_image(model_type) and cont.get("use_image_end"):
             settings["image_end"] = str(cont["image_end"])
             prompt_type = "VE"
         settings["image_prompt_type"] = prompt_type
-        settings["model_type"] = "i2v_2_2"
-    elif mode == "last_frame" and cont.get("image_start"):
-        settings["image_start"] = str(cont["image_start"])
-        settings["image_prompt_type"] = "S"
+    elif cont.get("image_start") or mode == "last_frame":
+        image_start = cont.get("image_start")
+        if image_start:
+            settings["image_start"] = str(image_start)
+            settings["image_prompt_type"] = "S"
         settings.pop("video_source", None)
-        settings["model_type"] = "i2v_2_2"
+        settings.pop("image_end", None)
+    settings.pop("_opsis_model", None)
     return settings
 
 

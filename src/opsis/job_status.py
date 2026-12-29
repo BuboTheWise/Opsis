@@ -68,13 +68,44 @@ def job_status(
     total = len(shots) or (passed + failed + pending)
     done = passed + failed
     eta_s = None
-    metrics = _read_json(renders / "metrics.json")
-    walls = []
-    for row in metrics.get("shots") or []:
-        if isinstance(row, dict) and isinstance(row.get("wall_s"), (int, float)):
-            walls.append(float(row["wall_s"]))
-    if walls and pending:
-        eta_s = round((sum(walls) / len(walls)) * pending, 1)
+    walls: list[float] = []
+    remaining_units = 0
+    scenes = manifest.get("scenes") if isinstance(manifest.get("scenes"), dict) else {}
+    quality = str(manifest.get("quality") or "draft")
+    backend_name = str(manifest.get("backend") or "wangp-cli")
+    try:
+        from opsis.scenes import group_scenes, plan_scene_segments
+
+        units_total = 0
+        units_done = 0
+        for scene in group_scenes(board) if board.get("shots") else []:
+            plan = plan_scene_segments(scene, quality=quality, backend=backend_name, board=board)
+            units_total += max(1, len(plan))
+            rec = scenes.get(scene["id"]) if isinstance(scenes, dict) else None
+            if scene["chained"] and isinstance(rec, dict):
+                units_done += sum(
+                    1 for seg in (rec.get("segments") or [])
+                    if isinstance(seg, dict) and seg.get("status") == "passed"
+                )
+            else:
+                sid = scene["id"]
+                rec_clip = selected.get(sid) if isinstance(selected, dict) else None
+                if isinstance(rec_clip, dict) and rec_clip.get("status") == "passed":
+                    units_done += 1
+        remaining_units = max(0, units_total - units_done)
+    except Exception:  # noqa: BLE001
+        remaining_units = pending
+    for attempt in manifest.get("attempts") or []:
+        if isinstance(attempt, dict) and isinstance(attempt.get("wall_s"), (int, float)):
+            if attempt.get("segment") != "joined":
+                walls.append(float(attempt["wall_s"]))
+    if not walls:
+        metrics = _read_json(renders / "metrics.json")
+        for row in metrics.get("shots") or []:
+            if isinstance(row, dict) and isinstance(row.get("wall_s"), (int, float)):
+                walls.append(float(row["wall_s"]))
+    if walls and remaining_units:
+        eta_s = round((sum(walls) / len(walls)) * remaining_units, 1)
     storyboard_s = str(board_path) if board_path else None
     out_s = str(renders)
     reattach = f"opsis tui {fish_quote(storyboard_s or 'shots.json')} --out-dir {fish_quote(out_s)}"
