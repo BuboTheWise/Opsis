@@ -43,8 +43,11 @@ def gpus_arg(value: str) -> str:
 
 def _emit(payload: dict[str, Any], as_json: bool) -> None:
     if as_json:
+        from opsis.cli import _CURRENT_ARGV
+        from opsis.paths import attach_human_fields
+
         clean = {k: v for k, v in payload.items() if k != "text"}
-        print(json.dumps(clean, indent=2))
+        print(json.dumps(attach_human_fields(clean, _CURRENT_ARGV), indent=2))
     elif "text" in payload:
         print(payload["text"])
     else:
@@ -155,7 +158,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
         if old is not None:
             signal.signal(signal.SIGTERM, old)
     if args.json:
-        print(json.dumps(report, indent=2))
+        _emit(report if isinstance(report, dict) else {"ok": True, "report": report}, True)
     return code
 
 

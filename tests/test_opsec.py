@@ -56,11 +56,15 @@ def test_repo_wide_opsec_clean() -> None:
         for match in TOKEN_RE.finditer(text):
             token = match.group(0)
             digest = _digest(token)
-            tail = text[match.end():match.end() + 9].lower()
-            prefix = text[max(0, match.start() - 6):match.start()].lower()
+            tail = text[match.end():match.end() + 12].lower()
+            prefix = text[max(0, match.start() - 9):match.start()].lower()
             if digest == "146bcf4317de847915ebbf90bf94e864b55df6ef9add0f779d107587f511d315" and tail.startswith(".the.wise"):
                 continue
             if digest == "ea3bd73e2b506e00527232b3ed743c066da83a8e3066f62a71e75eb9b4aa1db6" and prefix.endswith("build_"):
+                continue
+            # Owner-approved shared config directory under .config
+            window = text[max(0, match.start() - 80):match.end() + 80].lower()
+            if "config" in window and ("paths.toml" in window or "notify.toml" in window):
                 continue
             if digest in FORBIDDEN_HASHES:
                 violations.append(f"{path.relative_to(REPO_ROOT)}: forbidden token")

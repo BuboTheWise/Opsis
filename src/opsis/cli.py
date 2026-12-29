@@ -56,9 +56,14 @@ def _add_qa_bar_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--low-motion-slow", type=float, default=None, help="LOW_MOTION warning bar for slow/still shots (default 0.80)")
 
 
+_CURRENT_ARGV: list[str] = []
+
+
 def _print(payload: Any, as_json: bool) -> None:
     if as_json:
-        print(json.dumps(payload, indent=2))
+        from opsis.paths import attach_human_fields
+
+        print(json.dumps(attach_human_fields(payload, _CURRENT_ARGV), indent=2))
     elif isinstance(payload, dict) and "text" in payload:
         print(payload["text"])
     else:
@@ -536,6 +541,17 @@ def cmd_produce(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return code
+    try:
+        from opsis.notify import fire_notification
+
+        event = "job_done" if code == 0 else "job_failed"
+        fire_notification(event, {
+            "status": manifest.get("status"),
+            "out_dir": str(resolved_out_dir),
+            "failed_shots": manifest.get("failed_shots") or [],
+        })
+    except Exception:  # noqa: BLE001 - notify must not change produce exit
+        pass
     if not args.json and (manifest.get("outputs") or {}).get("contact_sheet"):
         print(f"[opsis] contact sheet -> {(resolved_out_dir / manifest['outputs']['contact_sheet']).resolve()}", file=sys.stderr)
     if not args.json:
@@ -956,7 +972,7 @@ def cmd_score(args: argparse.Namespace) -> int:
         except (OSError, ValueError) as exc:
             errs = [f"unreadable JSON: {exc.__class__.__name__}"]
         if args.json:
-            print(json.dumps({"file": Path(args.target).name, "valid": not errs, "errors": errs}, sort_keys=True))
+            _print({"file": Path(args.target).name, "valid": not errs, "errors": errs}, True)
         elif errs:
             for e in errs:
                 print(f"invalid: {e}")
@@ -973,7 +989,7 @@ def cmd_score(args: argparse.Namespace) -> int:
             out.write_text(md, encoding="utf-8")
             written = out.name
         if args.json:
-            print(json.dumps({"count": len(good), "invalid": bad, "written": written, "markdown": md}, indent=2, sort_keys=True))
+            _print({"count": len(good), "invalid": bad, "written": written, "markdown": md}, True)
         else:
             if written:
                 print(f"wrote {written} ({len(good)} results)", file=sys.stderr)
@@ -993,7 +1009,7 @@ def cmd_score(args: argparse.Namespace) -> int:
             include_failed=args.include_failed,
         )
         if args.json:
-            print(json.dumps(report, indent=2))
+            _print(report, True)
         elif not report.get("ok") and not report.get("records"):
             print(f"[opsis score] {report.get('error')}", file=sys.stderr)
             for h in report.get("hints") or []:
@@ -1029,7 +1045,7 @@ def cmd_score(args: argparse.Namespace) -> int:
             log_text = Path(args.log).read_text(encoding="utf-8", errors="ignore") if args.log else None
             local = m.reconstruct_local(renders, log_text)
         if args.json:
-            print(json.dumps(m.scrub(local), indent=2))
+            _print(m.scrub(local), True)
         else:
             hw = local.get("hardware") or {}
             print(f"hardware: {hw.get('label')} ({hw.get('profile')})")
@@ -1295,6 +1311,28 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_distributed_parsers(sub)
 
+    p = sub.add_parser("where", help="Print discovered Opsis, Melos, WanGP, and project roots")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--no-create-config", action="store_true", help="Do not create ~/.config/bubo/paths.toml")
+    p.set_defaults(func=cmd_where)
+
+    p = sub.add_parser("projects", help="List shots.json files under discovered project roots")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_projects)
+
+    p = sub.add_parser("status", help="Show running or detached job progress")
+    p.add_argument("storyboard", nargs="?", default=None)
+    p.add_argument("--out-dir", default=None)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("clean", help="List or prune failed/superseded attempt files and temps")
+    p.add_argument("--out-dir", default="renders")
+    p.add_argument("--dry-run", action="store_true", default=True, help="List files without deleting (default)")
+    p.add_argument("--apply", action="store_true", help="Delete the listed files")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_clean)
+
     p = sub.add_parser("agent-test", help="Run agent-in-the-loop functional tests against expected samples")
     p.add_argument("--scenario", default=None, choices=["draft-assemble", "reroll-failed", "resume-interrupted", "e2e-song-to-video"])
     p.add_argument("--all", action="store_true", help="Run the Opsis scenario battery")
@@ -1307,6 +1345,62 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_agent_test)
     return parser
+
+
+def cmd_where(args: argparse.Namespace) -> int:
+    from opsis.paths import discover_paths
+
+    from opsis.paths import format_where
+
+    payload = discover_paths(create_config=not bool(getattr(args, "no_create_config", False)))
+    if args.json:
+        _print(payload, True)
+    else:
+        print(format_where(payload))
+    return 0 if payload.get("ok") else 1
+
+
+def cmd_projects(args: argparse.Namespace) -> int:
+    from opsis.paths import list_projects
+
+    from opsis.paths import format_projects
+
+    payload = list_projects()
+    if args.json:
+        _print(payload, True)
+    else:
+        print(format_projects(payload))
+    return 0 if payload.get("ok") else 1
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    from opsis.job_status import format_status, job_status
+    from opsis.notify import fire_notification
+
+    payload = job_status(args.storyboard, args.out_dir)
+    if payload.get("status") == "running" and not payload.get("worker_alive") and payload.get("worker_pid"):
+        fire_notification("worker_died", {
+            "out_dir": payload.get("out_dir"),
+            "status": payload.get("status"),
+            "current_shot": payload.get("current_shot"),
+        })
+    if args.json:
+        _print(payload, True)
+    else:
+        print(format_status(payload))
+    return 0 if payload.get("ok") else 1
+
+
+def cmd_clean(args: argparse.Namespace) -> int:
+    from opsis.clean import apply_clean, format_clean, plan_clean
+
+    plan = plan_clean(args.out_dir)
+    payload = apply_clean(plan) if args.apply else plan
+    if args.json:
+        _print(payload, True)
+    else:
+        print(format_clean(payload))
+    return 0 if payload.get("ok") else 1
 
 
 def cmd_agent_test(args: argparse.Namespace) -> int:
@@ -1375,7 +1469,7 @@ def cmd_tui(args: argparse.Namespace) -> int:
     if args.quality:
         state["options"]["quality"] = args.quality
     if args.snapshot:
-        print(json.dumps(state, indent=2))
+        _print(state, True)
         return 0
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print("opsis tui requires an interactive terminal; use --snapshot for JSON state", file=sys.stderr)
@@ -1403,7 +1497,9 @@ def cmd_tui(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    global _CURRENT_ARGV
     parser = build_parser()
+    _CURRENT_ARGV = list(argv) if argv is not None else sys.argv[1:]
     args = parser.parse_args(argv)
     progress_path = getattr(args, "progress_jsonl", None)
     if not progress_path:

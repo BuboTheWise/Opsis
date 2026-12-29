@@ -1,6 +1,7 @@
 ---
 name: opsis
-description: Drive the Opsis local video CLI (doctor, profiles, storyboard, keyframes, contact-sheet, qa, produce, assemble). Bootstrap autodetects NVIDIA, discrete AMD ROCm, and BC-250 GPUs, with --profile and --gpu overrides.
+min_cli_version: 0.1.0
+description: Drive the Opsis local video CLI (where, projects, doctor, status, clean, profiles, storyboard, keyframes, contact-sheet, qa, produce, assemble). Bootstrap autodetects NVIDIA, discrete AMD ROCm, and BC-250 GPUs, with --profile and --gpu overrides.
 ---
 
 # Opsis Skill
@@ -11,15 +12,22 @@ For the keyframe-first production workflow, measured render times, prompting les
 
 ## Default workflow
 
-Run `opsis doctor --json` first if setup needs checking. Then follow four steps. Show the user the `contact-sheet.jpg` after steps 2, 3, and 4.
+Do not assume where Opsis, Melos, WanGP, or a project live. Step 1 is always path discovery.
 
-1. **Plan:** `opsis storyboard --melos-manifest manifest.json --out shots.json --json` (or `--audio track.mp3`). For a recurring character: `opsis persona pull claudia` (Claudia is also bundled, so this works offline).
-2. **Draft + contact sheet:** `opsis produce shots.json --out-dir runs/draft --backend wangp-cli --audio track.mp3 --quality draft --allow-best-effort --json`. Review `runs/draft/contact-sheet.jpg`.
-3. **Keyframes + contact sheet:** `opsis keyframes shots.json --backend wangp-cli --json`. Review `keyframes/contact-sheet.jpg`. Existing stills are skipped. Regenerate selected stills with `opsis keyframes shots.json --shots 017,041 --overwrite --json`. Use `--test 3` for a short trial.
-4. **Surgical rerender or full production cut:**
+1. **Discover:** `opsis where --json`. Read `opsis_home`, `venv_bin`, `skills_dir`, `wangp_dir`, `melos_home`, `cli_version`, and `project_roots`. If `ok` is false or `missing` is non-empty, stop and follow `next_actions`. If the CLI is older than `min_cli_version` or the install is stale, run the `update_command` fish line. Do not guess a home path.
+2. **Preflight:** before a long job run `opsis doctor --json`. Fix any FAIL using the hint. If Ollama models are still loaded, start produce so Opsis can unload them.
+3. **Find work:** `opsis projects --json` lists `shots.json` files under those project roots. If the list is empty, build one with `opsis storyboard`.
+4. **Plan:** `opsis storyboard --melos-manifest manifest.json --out shots.json --json` (or `--audio track.mp3`). For a recurring character: `opsis persona pull claudia` (Claudia is also bundled, so this works offline).
+5. **Draft + contact sheet:** `opsis produce shots.json --out-dir runs/draft --backend wangp-cli --audio track.mp3 --quality draft --allow-best-effort --json`. Review `runs/draft/contact-sheet.jpg`.
+6. **Keyframes + contact sheet:** `opsis keyframes shots.json --backend wangp-cli --json`. Review `keyframes/contact-sheet.jpg`. Existing stills are skipped. Regenerate selected stills with `opsis keyframes shots.json --shots 017,041 --overwrite --json`. Use `--test 3` for a short trial.
+7. **Surgical rerender or full production cut:**
    - Fix selected shots in place: `opsis produce shots.json --out-dir runs/draft --rerender 017,041 --json`.
    - Full production cut: `opsis produce shots.json --out-dir runs/final --backend wangp-cli --audio track.mp3 --quality final --json`. Keyframes are picked up automatically.
    - Interrupted or failed run: `opsis produce shots.json --out-dir runs/final --resume --json`. This renders only missing or failed shots.
+
+Every later command uses the paths from `opsis where --json`. Answer progress questions with `opsis status --json`. Show the user the `contact-sheet.jpg` after draft, keyframes, and the final cut. Use `opsis clean --dry-run` before deleting leftover failed attempts.
+
+If a song is required, run `melos where --json` first and use the Melos paths it prints.
 
 `--rerender` and `--resume` reuse the previous run's backend, quality, and audio, rebuild the full timeline-locked `final.mp4`, and refresh the contact sheet.
 
@@ -107,6 +115,8 @@ Wan 2.2 frames are counted at 16 fps so a 5–8 s shot fits one 129-frame window
 
 ## Rules
 
+- Whenever you run or propose an `opsis` command, also show the human the exact resolved command in one fish-syntax copy block. Use absolute paths from `opsis where --json`. Do not leave placeholders. Do this again when the human asks "give me the command".
+- For a long job, give the detached launch and the reattach command. `--json` output includes `human_command`, and for produce/keyframes also `detach_command` and `reattach_command`. Copy those fields; do not invent a different command.
 - Prefer `opsis produce` over one-shot renders.
 - Keep clips original. Do not use copyrighted footage, voices, or audio as generation inputs.
 - Use only the Apache 2.0 models in `pins.json`.

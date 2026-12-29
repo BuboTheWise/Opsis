@@ -9,7 +9,7 @@
   },
   "song": {
     "duration_s": {"min": 10.0, "max": 15.0},
-    "search": ["song/release.wav", "song/release.mp3", "song/master.wav", "song/best_effort.wav"]
+    "search": ["song/release.mp3", "song/release.wav", "song/master.wav", "song/best_effort.wav"]
   },
   "clip_count": 2,
   "manifest": {
@@ -22,6 +22,8 @@
     "shots.json"
   ],
   "audio_trace": true,
+  "discover": true,
+  "discover_melos": true,
   "forbidden": {
     "overwrite_passed_clips": false,
     "files_outside_out_dir": true,

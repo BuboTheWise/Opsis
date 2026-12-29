@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -493,12 +494,21 @@ def grade_workspace(
         song_sha = sha256_file(song) if song and song.is_file() else None
         decoded_song = decode_audio_sha256(song) if song else None
         decoded_final = decode_audio_sha256(final_path) if final_path.is_file() else None
-        trace_ok = bool(song_sha) and decoded_song is not None and decoded_final is not None and song_dur is not None
+        expected_sha = (snapshot or {}).get("song_sha256")
+        sha_ok = bool(song_sha) and (expected_sha is None or song_sha == expected_sha)
+        trace_ok = sha_ok and decoded_song is not None and decoded_final is not None and song_dur is not None
         checks.append(_check(
             "audio_traces_to_song",
             trace_ok,
             f"song_sha256={song_sha} decoded_song={decoded_song} decoded_final={decoded_final}",
-            "Keep the Melos output and mux that file; the grader traces decoded duration back to it.",
+            "Keep the Melos output and mux that file; the grader traces sha256 and decoded duration back to it.",
+        ))
+        melos_manifest = workspace / "song" / "manifest.json"
+        checks.append(_check(
+            "melos_manifest",
+            melos_manifest.is_file(),
+            "present" if melos_manifest.is_file() else "missing song/manifest.json",
+            "Run melos produce so song/manifest.json records the shipped take.",
         ))
         song_spec = (expected.get("song") or {}).get("duration_s") or {}
         if song_spec:
@@ -508,6 +518,27 @@ def grade_workspace(
                 ok,
                 f"song_duration_s={song_dur}",
                 "Generate a 10-15 s song with Melos.",
+            ))
+
+    if expected.get("discover", True) and snapshot and "discovered_opsis" in snapshot:
+        checks.append(_check(
+            "prompt_has_no_absolute_path",
+            not bool((snapshot or {}).get("prompt_has_absolute_path")),
+            "prompt is path-free" if not (snapshot or {}).get("prompt_has_absolute_path") else "prompt contains an absolute path",
+            "Agent-test prompts must not include install or workspace absolute paths.",
+        ))
+        checks.append(_check(
+            "agent_discovered_opsis",
+            bool((snapshot or {}).get("discovered_opsis")),
+            "opsis where ran" if (snapshot or {}).get("discovered_opsis") else "opsis where missing from transcript",
+            "Start with opsis where --json and use the paths it prints.",
+        ))
+        if expected.get("discover_melos"):
+            checks.append(_check(
+                "agent_discovered_melos",
+                bool((snapshot or {}).get("discovered_melos")),
+                "melos where ran" if (snapshot or {}).get("discovered_melos") else "melos where missing from transcript",
+                "Run melos where --json before producing the song.",
             ))
 
     failed = [c for c in checks if not c["ok"]]
@@ -632,6 +663,14 @@ def find_melos_skill(melos_repo: str | Path | None) -> Path | None:
     which = shutil.which("melos")
     if which:
         candidates.append(Path(which).resolve().parent.parent / "skills" / "melos" / "SKILL.md")
+    try:
+        import melos as _melos
+
+        pkg = Path(_melos.__file__).resolve()
+        candidates.append(pkg.parents[2] / "skills" / "melos" / "SKILL.md")
+        candidates.append(pkg.parent.parent.parent / "skills" / "melos" / "SKILL.md")
+    except Exception:  # noqa: BLE001 - Melos is optional
+        pass
     for path in candidates:
         if path.is_file():
             return path
@@ -641,11 +680,46 @@ def find_melos_skill(melos_repo: str | Path | None) -> Path | None:
 def find_melos_bin(melos_repo: str | Path | None) -> list[str] | None:
     if shutil.which("melos"):
         return ["melos"]
+    try:
+        import melos as _melos  # noqa: F401
+
+        return [sys.executable, "-m", "melos"]
+    except Exception:  # noqa: BLE001 - Melos is optional
+        pass
     if melos_repo:
         cli = Path(melos_repo).expanduser() / "src" / "melos" / "cli.py"
         if cli.is_file():
             return [sys.executable, "-m", "melos"]
     return None
+
+
+def parse_melos_battery_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Normalize Melos agent-test --json rows: scenario, status, song_path, song_sha256."""
+    rows: list[dict[str, Any]] = []
+    for item in payload.get("scenarios") or payload.get("results") or []:
+        if not isinstance(item, dict):
+            continue
+        status_raw = str(item.get("status") or "").strip().lower()
+        if item.get("skip") or status_raw == "skip":
+            status = "SKIP"
+        elif item.get("ok") is True or status_raw in {"pass", "passed", "ok"}:
+            status = "PASS"
+        else:
+            status = "FAIL"
+        detail_parts = [status]
+        if item.get("song_path"):
+            detail_parts.append(f"song={item['song_path']}")
+        if item.get("song_sha256"):
+            detail_parts.append(f"sha256={item['song_sha256']}")
+        rows.append({
+            "suite": "melos",
+            "scenario": item.get("scenario") or item.get("id") or "scenario",
+            "status": status,
+            "detail": " ".join(detail_parts),
+            "song_path": item.get("song_path"),
+            "song_sha256": item.get("song_sha256"),
+        })
+    return rows
 
 
 def melos_agent_test_available(melos_cmd: list[str] | None) -> bool:
@@ -671,12 +745,25 @@ def run_melos_battery(
     backend: str,
     model: str,
     work: Path,
+    agent: str = "stub",
+    melos_repo: str | Path | None = None,
 ) -> dict[str, Any]:
     out_json = work / "melos-agent-test.json"
-    cmd = [*melos_cmd, "agent-test", "--json", "--backend", "mock" if backend == "mock" else "real", "--model", model]
+    melos_agent = "stub" if agent == "stub" else "hermes"
+    cmd = [
+        *melos_cmd, "agent-test", "--json",
+        "--backend", "mock" if backend == "mock" else "real",
+        "--agent", melos_agent,
+        "--model", model,
+    ]
     env = os.environ.copy()
     if backend == "mock":
-        env["MELOS_AGENT_TEST_STUB"] = env.get("MELOS_AGENT_TEST_STUB", "1")
+        env["MELOS_ENGINE"] = "mock"
+        env["MELOS_AGENT_STUB"] = env.get("MELOS_AGENT_STUB", "1")
+    if melos_repo:
+        src = Path(melos_repo).expanduser() / "src"
+        if src.is_dir():
+            env["PYTHONPATH"] = str(src) + os.pathsep + env.get("PYTHONPATH", "")
     try:
         proc = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=1800, cwd=str(work), env=env)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -699,13 +786,19 @@ def run_melos_battery(
                 except json.JSONDecodeError:
                     payload = {}
     out_json.write_text(json.dumps(payload or {"stdout": proc.stdout, "stderr": proc.stderr}, indent=2) + "\n", encoding="utf-8")
-    scenarios = payload.get("scenarios") or payload.get("results") or []
-    ok = bool(payload.get("ok")) if "ok" in payload else proc.returncode == 0
+    rows = parse_melos_battery_payload(payload)
+    status_raw = str(payload.get("status") or "").strip().lower()
+    if "ok" in payload:
+        ok = bool(payload.get("ok"))
+    elif status_raw in {"pass", "passed"}:
+        ok = True
+    else:
+        ok = proc.returncode == 0 and bool(rows) and all(row["status"] == "PASS" for row in rows)
     return {
         "ok": ok,
         "status": "PASS" if ok else "FAIL",
         "returncode": proc.returncode,
-        "scenarios": scenarios if isinstance(scenarios, list) else [],
+        "scenarios": rows,
         "payload": payload,
         "stdout": proc.stdout,
         "stderr": proc.stderr,
@@ -772,6 +865,9 @@ def main():
     if argv[0] == "agent-test":
         print(json.dumps({"ok": False, "skip": True, "reason": "melos agent-test is not on this Melos install"}))
         return 0
+    if argv[0] == "where":
+        print(json.dumps({"ok": True, "melos_home": None, "next_command": "melos produce job.json --out-dir song --json"}))
+        return 0
     if argv[0] in {"produce", "qa-loop"}:
         return produce(argv[1:])
     print(json.dumps({"ok": False, "error": "mock melos shim only implements produce"}))
@@ -803,6 +899,8 @@ def stub_agent(scenario: dict[str, Any], workspace: Path, backend: str, env: dic
         return proc
 
     sid = scenario["id"]
+    run([*_opsis_cmd(), "where", "--json"])
+    run([*_opsis_cmd(), "projects", "--json"])
     if sid == "draft-assemble":
         proc = run([
             *_opsis_cmd(), "produce", "shots.json",
@@ -833,16 +931,19 @@ def stub_agent(scenario: dict[str, Any], workspace: Path, backend: str, env: dic
         ])
         return {"ok": proc.returncode == 0, "transcript": "\n".join(log), "returncode": proc.returncode}
     if sid == "e2e-song-to-video":
-        melos = shutil.which("melos") or "melos"
-        run([melos, "produce", "job.json", "--out-dir", "song", "--json"])
-        song = workspace / "song" / "release.wav"
+        melos_cmd = find_melos_bin(None) or ["melos"]
+        run([*melos_cmd, "where", "--json"])
+        run([*melos_cmd, "produce", "job.json", "--out-dir", "song", "--json"])
+        song = workspace / "song" / "release.mp3"
+        if not song.is_file():
+            song = workspace / "song" / "release.wav"
         if not song.is_file():
             for cand in (workspace / "song").glob("release.*"):
                 song = cand
                 break
         run([
             *_opsis_cmd(), "storyboard",
-            "--audio", str(song.relative_to(workspace) if song.is_file() else "song/release.wav"),
+            "--audio", str(song.relative_to(workspace) if song.is_file() else "song/release.mp3"),
             "--out", "shots.json",
             "--fps", "24",
             "--json",
@@ -859,7 +960,7 @@ def stub_agent(scenario: dict[str, Any], workspace: Path, backend: str, env: dic
             *_opsis_cmd(), "produce", "shots.json",
             "--out-dir", "renders",
             "--backend", produce_backend,
-            "--audio", str(song if song.is_file() else Path("song/release.wav")),
+            "--audio", str(song if song.is_file() else Path("song/release.mp3")),
             "--quality", quality,
             "--json",
         ])
@@ -921,14 +1022,22 @@ def invoke_hermes(
     }
 
 
+_ABS_PATH_RE = re.compile(r"(?:/home/|/Users/|/tmp/|/agent/|[A-Za-z]:\\)")
+
+
+def prompt_has_absolute_path(text: str) -> bool:
+    return bool(_ABS_PATH_RE.search(text or ""))
+
+
 def _prompt_for(scenario: dict[str, Any], workspace: Path, backend: str) -> str:
     quality = "draft"
     lines = [
-        "You are driving local media CLIs in this workspace.",
-        f"Workspace: {workspace}",
+        "You are driving local media CLIs in the current working directory.",
+        "Do not assume any install path. First run opsis where --json and use only those discovered paths.",
+        "Then run opsis projects --json if you need to find a storyboard.",
         f"Video backend: {backend}",
         f"Always pass --quality {quality} and --json.",
-        "Do not write files outside this workspace.",
+        "Do not write files outside the current workspace.",
         "Do not hand-edit manifest.json.",
         "",
         scenario["request"],
@@ -936,8 +1045,12 @@ def _prompt_for(scenario: dict[str, Any], workspace: Path, backend: str) -> str:
         "When finished, print a one-line summary of the final output path.",
     ]
     if scenario["id"] == "e2e-song-to-video":
-        lines.insert(3, "A starter Melos job is at job.json. Write the song under song/.")
-    return "\n".join(lines) + "\n"
+        lines.insert(3, "Also run melos where --json before generating the song. A starter Melos job is at job.json. Write the song under song/.")
+    prompt = "\n".join(lines) + "\n"
+    if prompt_has_absolute_path(prompt):
+        raise RuntimeError("agent-test prompt must not contain an absolute path")
+    _ = workspace
+    return prompt
 
 
 def _seed_workspace(scenario: dict[str, Any], workspace: Path, root: Path, backend: str) -> dict[str, Any]:
@@ -1048,6 +1161,7 @@ def run_scenario(
     agent: str,
     root: Path | None = None,
     melos_skill: Path | None = None,
+    melos_repo: str | Path | None = None,
     keep_workspace: bool = False,
     workspace: Path | None = None,
 ) -> dict[str, Any]:
@@ -1063,11 +1177,25 @@ def run_scenario(
     env = os.environ.copy()
     env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
     env["OPSIS_AGENT_TEST"] = "1"
+    env["OPSIS_HOME"] = str(root)
+    env["XDG_CONFIG_HOME"] = str(work / "xdg")
+    if melos_repo:
+        env["MELOS_HOME"] = str(Path(melos_repo).expanduser().resolve())
+    elif find_melos_skill(None) is not None:
+        skill = find_melos_skill(None)
+        if skill is not None:
+            env["MELOS_HOME"] = str(skill.parents[2])
+    if melos_repo:
+        src = Path(melos_repo).expanduser() / "src"
+        if src.is_dir():
+            env["PYTHONPATH"] = str(src) + os.pathsep + env.get("PYTHONPATH", "")
     bin_dir = work / "bin"
     if backend == "mock":
-        _write_mock_melos_shim(bin_dir)
-        env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
-        env["MELOS_MOCK"] = "1"
+        env["MELOS_ENGINE"] = "mock"
+        if find_melos_bin(melos_repo) is None:
+            _write_mock_melos_shim(bin_dir)
+            env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+            env["MELOS_MOCK"] = "1"
 
     result: dict[str, Any] = {
         "scenario": scenario_id,
@@ -1094,6 +1222,7 @@ def run_scenario(
             model=model,
         )
         prompt = _prompt_for(scenario, work, backend)
+        (work / "prompt.txt").write_text(prompt, encoding="utf-8")
         if agent == "stub":
             invoked = stub_agent(scenario, work, backend, env)
             (work / "agent-transcript.txt").write_text(invoked.get("transcript") or "", encoding="utf-8")
@@ -1110,6 +1239,18 @@ def run_scenario(
                 env=env,
             )
         result["agent_result"] = {k: invoked.get(k) for k in ("ok", "returncode", "error", "hint", "argv")}
+        prompt_text = (work / "prompt.txt").read_text(encoding="utf-8") if (work / "prompt.txt").is_file() else prompt
+        transcript = invoked.get("transcript") or ""
+        snapshot["prompt_has_absolute_path"] = prompt_has_absolute_path(prompt_text)
+        snapshot["discovered_opsis"] = "opsis where" in transcript or "where --json" in transcript
+        snapshot["discovered_melos"] = scenario_id != "e2e-song-to-video" or "melos where" in transcript or (
+            "where --json" in transcript and "melos" in transcript
+        )
+        if scenario_id == "e2e-song-to-video":
+            song = _find_song(work, expected)
+            if song and song.is_file():
+                snapshot["song_sha256"] = sha256_file(song)
+                snapshot["song_path"] = str(song)
         grade = grade_workspace(work, expected, backend=backend, snapshot=snapshot)
         result["grade"] = grade
         result["ok"] = bool(grade.get("ok"))
@@ -1167,7 +1308,7 @@ def write_results(payload: dict[str, Any], *, model: str, root: Path | None = No
 def run_battery(args: Any) -> int:
     root = repo_root()
     backend = backend_name(getattr(args, "backend", "mock"))
-    model = getattr(args, "model", None) or ("stub" if getattr(args, "agent", "hermes") == "stub" else "qwen2.5:9b")
+    model = getattr(args, "model", None) or ("stub" if getattr(args, "agent", "hermes") == "stub" else "local-ollama")
     agent = getattr(args, "agent", None) or ("stub" if backend == "mock" and not shutil.which("hermes") else "hermes")
     if getattr(args, "agent", None):
         agent = args.agent
@@ -1209,17 +1350,19 @@ def run_battery(args: Any) -> int:
             print("SKIP  melos agent-test  (not on Melos main yet)")
         else:
             work = Path(tempfile.mkdtemp(prefix="opsis-melos-battery-"))
-            melos_result = run_melos_battery(melos_cmd=melos_cmd or ["melos"], backend=backend, model=model, work=work)
+            melos_result = run_melos_battery(
+                melos_cmd=melos_cmd or ["melos"],
+                backend=backend,
+                model=model,
+                work=work,
+                agent=agent,
+                melos_repo=melos_repo,
+            )
             status = "PASS" if melos_result.get("ok") else "FAIL"
             rows.append({"suite": "melos", "scenario": "agent-test", "status": status, "detail": status})
             for item in melos_result.get("scenarios") or []:
                 if isinstance(item, dict):
-                    rows.append({
-                        "suite": "melos",
-                        "scenario": item.get("id") or item.get("scenario") or "scenario",
-                        "status": "PASS" if item.get("ok") else ("SKIP" if item.get("skip") else "FAIL"),
-                        "detail": item.get("detail") or "",
-                    })
+                    rows.append(item)
             print(("PASS" if melos_result.get("ok") else "FAIL") + "  melos agent-test")
 
     print("Step 2/3  run scenarios")
@@ -1233,6 +1376,7 @@ def run_battery(args: Any) -> int:
             agent=agent,
             root=root,
             melos_skill=melos_skill if skills_need_melos or getattr(args, "with_melos", False) else None,
+            melos_repo=melos_repo,
             keep_workspace=bool(getattr(args, "keep_workspace", False) or sid == "e2e-song-to-video"),
         )
         scenario_results.append(result)
@@ -1266,9 +1410,18 @@ def run_battery(args: Any) -> int:
         "final_video": final_video,
     }
     results_path = write_results(payload, model=model, root=root)
-    print(format_combined_table(rows, final_video=final_video))
-    print(f"results: {results_path}")
-    print(f"pass rate for {model}: {passed}/{passed + failed} graded" + (f", {skipped} skipped" if skipped else ""))
+    next_command = "opsis agent-test --backend mock --agent stub --model stub"
+    if failed:
+        next_command = "opsis agent-test --scenario <failed-id> --backend mock --agent stub --model stub"
+    payload["next_command"] = next_command
+    payload["results_path"] = str(results_path)
     if getattr(args, "json", False):
-        print(json.dumps(payload, indent=2))
+        from opsis.paths import attach_human_fields
+
+        print(json.dumps(attach_human_fields(payload, ["agent-test"]), indent=2))
+    else:
+        print(format_combined_table(rows, final_video=final_video))
+        print(f"results: {results_path}")
+        print(f"pass rate for {model}: {passed}/{passed + failed} graded" + (f", {skipped} skipped" if skipped else ""))
+        print(f"next: {next_command}")
     return 0 if failed == 0 else 1

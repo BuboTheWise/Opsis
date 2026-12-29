@@ -107,7 +107,9 @@ def test_stub_runner_e2e_song_to_video(tmp_path: Path) -> None:
     )
     assert result["ok"] is True, result.get("grade") or result
     assert (tmp_path / "renders" / "final.mp4").is_file()
-    assert (tmp_path / "song" / "release.wav").is_file()
+    song_dir = tmp_path / "song"
+    assert (song_dir / "release.mp3").is_file() or (song_dir / "release.wav").is_file()
+    assert (song_dir / "manifest.json").is_file()
 
 
 def test_cli_agent_test_stub_draft(tmp_path: Path, capsys, monkeypatch) -> None:
@@ -117,8 +119,36 @@ def test_cli_agent_test_stub_draft(tmp_path: Path, capsys, monkeypatch) -> None:
     assert code == 0, captured.out + captured.err
     assert "Step 1/3" in captured.out
     assert "PASS" in captured.out
+    assert "next:" in captured.out
+    prompt = None
+    # Discovery is graded from the stub transcript; prompts themselves are path-free.
+    from opsis.agent_test import prompt_has_absolute_path
+    assert prompt_has_absolute_path("run opsis where --json") is False
+    assert prompt_has_absolute_path("Workspace: /tmp/secret") is True
     results = list((Path(__file__).resolve().parent.parent / "agent-tests" / "results").glob("*-stub.json"))
     assert results
+
+
+def test_parse_melos_battery_payload_uses_status_and_song_fields() -> None:
+    from opsis.agent_test import parse_melos_battery_payload
+
+    rows = parse_melos_battery_payload({
+        "ok": True,
+        "status": "pass",
+        "scenarios": [
+            {
+                "scenario": "01-instrumental-clip",
+                "status": "pass",
+                "song_path": "out/release.mp3",
+                "song_sha256": "abc123",
+            },
+            {"scenario": "02-lyrics-clip", "status": "fail"},
+        ],
+    })
+    assert rows[0]["status"] == "PASS"
+    assert rows[0]["scenario"] == "01-instrumental-clip"
+    assert "sha256=abc123" in rows[0]["detail"]
+    assert rows[1]["status"] == "FAIL"
 
 
 def test_melos_battery_skips_when_verb_missing(monkeypatch, capsys) -> None:
