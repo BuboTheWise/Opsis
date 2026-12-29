@@ -18,6 +18,8 @@ It is meant to sit beside [Pithos](https://github.com/BuboTheWise/Pithos), [Kryp
 
 **Using the terminal dashboard?** Read the [TUI user guide](docs/TUI-GUIDE.md): install, first keys to press, health counts, and how to detach without stopping a render.
 
+**Checking that a Hermes agent can drive the pipeline?** Read [agent-in-the-loop tests](docs/AGENT-TESTS.md).
+
 ## Quickstart
 
 ```bash
@@ -404,6 +406,7 @@ Queue records use anonymous worker IDs and relative paths; they do not store hos
 | `opsis queue` | `init`, `status`, and `finish` a shared-folder render queue |
 | `opsis worker` | Claims and renders shots from a shared-folder queue |
 | `opsis assemble` | Trims to the shot windows, concatenates, muxes audio, strips metadata. `--burn-lyrics` burns lyric subtitles |
+| `opsis agent-test` | Agent-in-the-loop functional tests graded against expected samples. See `docs/AGENT-TESTS.md` |
 
 Every verb accepts `--json`.
 

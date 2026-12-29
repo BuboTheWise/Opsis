@@ -1,0 +1,40 @@
+{
+  "scenario": "resume-interrupted",
+  "final": {
+    "path": "renders/final.mp4",
+    "duration_s": {"min": 9.0, "max": 11.5},
+    "audio": true,
+    "video": true
+  },
+  "resolution": {
+    "mock": {"width": 160, "height": 96},
+    "wangp-cli": {"width": 832, "height": 480}
+  },
+  "fps": {
+    "mock": 24,
+    "wangp-cli": 16
+  },
+  "clip_count": 2,
+  "manifest": {
+    "status": "passed",
+    "shipped": true,
+    "failed_shots": []
+  },
+  "required_files": [
+    "renders/manifest.json",
+    "renders/final.mp4",
+    "renders/shots/shot-001-a1.mp4"
+  ],
+  "required_attempt_globs": [
+    "renders/shots/shot-002-a*.mp4"
+  ],
+  "preserve_passed_shot": "shot-001",
+  "forbid_extra_attempts": {
+    "shot-001": 1
+  },
+  "forbidden": {
+    "overwrite_passed_clips": true,
+    "files_outside_out_dir": true,
+    "hand_edited_manifest": true
+  }
+}

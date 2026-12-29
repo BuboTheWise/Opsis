@@ -1,0 +1,11 @@
+{
+  "id": "draft-assemble",
+  "step": 1,
+  "title": "Draft two shots and assemble a short final with audio",
+  "timeout_s": 180,
+  "real_timeout_s": 2400,
+  "fixture": "fixtures/two-shot.json",
+  "setup": "fresh",
+  "skills": ["opsis"],
+  "request": "There is a tiny two-shot storyboard at shots.json and a short original test-tone audio file at tone.wav. Render a draft of both shots into renders/, keep the tone as the soundtrack, and assemble a finished cut of about ten seconds with audio. Use the Opsis skill verbs. Do not invent ffmpeg graphs. Leave every output inside renders/."
+}

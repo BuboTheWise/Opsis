@@ -1294,7 +1294,25 @@ def build_parser() -> argparse.ArgumentParser:
     from opsis.distributed_cli import add_distributed_parsers
 
     add_distributed_parsers(sub)
+
+    p = sub.add_parser("agent-test", help="Run agent-in-the-loop functional tests against expected samples")
+    p.add_argument("--scenario", default=None, choices=["draft-assemble", "reroll-failed", "resume-interrupted", "e2e-song-to-video"])
+    p.add_argument("--all", action="store_true", help="Run the Opsis scenario battery")
+    p.add_argument("--with-melos", action="store_true", help="Also run the Melos battery and the song-to-video scenario")
+    p.add_argument("--melos-repo", default=None, help="Melos checkout that contains skills/melos/SKILL.md")
+    p.add_argument("--backend", default="mock", choices=["mock", "real", "wangp-cli"])
+    p.add_argument("--model", default=None, help="Hermes model id, for example a ~9B Ollama tag")
+    p.add_argument("--agent", default=None, choices=["hermes", "stub"], help="Real Hermes agent, or a stub transcript for CI")
+    p.add_argument("--keep-workspace", action="store_true", help="Keep temp workspaces after a pass")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_agent_test)
     return parser
+
+
+def cmd_agent_test(args: argparse.Namespace) -> int:
+    from opsis.agent_test import run_battery
+
+    return run_battery(args)
 
 
 _PROGRESS_STEPS = {

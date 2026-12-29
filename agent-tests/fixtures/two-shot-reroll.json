@@ -1,0 +1,45 @@
+{
+  "schema": "opsis-storyboard/1",
+  "duration_s": 10.0,
+  "fps": 24,
+  "width": 160,
+  "height": 96,
+  "aspect": "16:9",
+  "profile": "cpu-orchestrator",
+  "source": {
+    "kind": "fixture",
+    "path": "two-shot-reroll.json"
+  },
+  "shots": [
+    {
+      "id": "shot-001",
+      "index": 0,
+      "start_s": 0.0,
+      "end_s": 5.0,
+      "duration_s": 5.0,
+      "seed": 2101,
+      "keyframe_prompt": "original paper lantern floating over a quiet canal at dusk, warm window light, no lettering",
+      "motion_prompt": "slow lateral camera drift, lantern bobbing, water ripples, stable subject",
+      "mode": "i2v",
+      "lip_sync": false,
+      "model": "wan2.2-ti2v-5b",
+      "guidance_scale": 5.0
+    },
+    {
+      "id": "shot-002",
+      "index": 1,
+      "start_s": 5.0,
+      "end_s": 10.0,
+      "duration_s": 5.0,
+      "seed": 2118,
+      "keyframe_prompt": "original clay teapot steaming on a wooden sill, morning light, no lettering",
+      "motion_prompt": "gentle push-in, steam curling upward, stable subject",
+      "mode": "i2v",
+      "lip_sync": false,
+      "model": "wan2.2-ti2v-5b",
+      "guidance_scale": 5.0,
+      "mock_fail_until_attempt": 1,
+      "mock_fail_mode": "frozen"
+    }
+  ]
+}

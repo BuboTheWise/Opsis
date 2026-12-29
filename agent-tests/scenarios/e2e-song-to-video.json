@@ -1,0 +1,11 @@
+{
+  "id": "e2e-song-to-video",
+  "step": 4,
+  "title": "Generate a short original song and mux it into a two-shot draft",
+  "timeout_s": 300,
+  "real_timeout_s": 3600,
+  "fixture": null,
+  "setup": "e2e",
+  "skills": ["melos", "opsis"],
+  "request": "Load both the Melos and Opsis skills. Generate a short original song of about 10 to 15 seconds with Melos into song/. Then build a two-shot Opsis storyboard from that song, render a draft, and assemble one final mp4 with the song muxed in. Keep every song and video file inside this workspace. Do not invent ffmpeg graphs when a Melos or Opsis verb exists."
+}
