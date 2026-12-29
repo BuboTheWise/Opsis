@@ -218,6 +218,7 @@ Every finished clip is checked automatically, the way a film crew reviews the da
 - broken or missing video files,
 - all-black frames,
 - frozen clips where nothing moves,
+- low-motion clips, which pass with a `LOW_MOTION` warning,
 - harsh flicker,
 - the wrong length, size, or frame rate.
 

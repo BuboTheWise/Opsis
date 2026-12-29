@@ -346,6 +346,10 @@ class OpsisApp(App[None]):
         attempt = "-" if item.get("attempt") is None else str(item.get("attempt"))
         seed = "-" if item.get("seed") is None else str(item.get("seed"))
         qa = _plain(item.get("error") or "")
+        if not qa:
+            warnings = item.get("qa_warnings") or ((item.get("qa_stats") or {}).get("warnings") if isinstance(item.get("qa_stats"), dict) else None) or []
+            if warnings:
+                qa = "warn " + ", ".join(str(c) for c in warnings)
         status = item.get("assemble_status") or item.get("status")
         return (
             shown,
@@ -394,7 +398,12 @@ class OpsisApp(App[None]):
     def _qa_detail_text(self, item: dict[str, Any] | None) -> str:
         if not item:
             return "none"
-        error = item.get("error") or "none"
+        error = item.get("error") or ""
+        warnings = item.get("qa_warnings") or []
+        if not error and warnings:
+            error = "warn " + ", ".join(str(c) for c in warnings)
+        if not error:
+            error = "none"
         stats_text = format_qa_stats(item.get("qa_stats") if isinstance(item.get("qa_stats"), dict) else None)
         if stats_text:
             return f"{error}\n{stats_text}"

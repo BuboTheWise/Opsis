@@ -11,6 +11,7 @@ from typing import Any
 
 BLACK_FRAMES = "BLACK_FRAMES"
 FROZEN_CLIP = "FROZEN_CLIP"
+LOW_MOTION = "LOW_MOTION"
 INVALID_VIDEO = "INVALID_VIDEO"
 FLICKER_SPIKE = "FLICKER_SPIKE"
 DURATION_MISMATCH = "DURATION_MISMATCH"
@@ -20,6 +21,7 @@ FPS_MISMATCH = "FPS_MISMATCH"
 HINTS = {
     BLACK_FRAMES: "Most frames are black. Re-seed this shot and strengthen the keyframe prompt with visible lighting.",
     FROZEN_CLIP: "The clip barely moves. Re-seed and add clear subject or camera motion to the motion prompt.",
+    LOW_MOTION: "The clip has little motion, often a lighting fade. Review it; this is a warning, not a retry.",
     INVALID_VIDEO: "The file is missing, corrupt, or has no video stream. Render this shot again.",
     FLICKER_SPIKE: "Brightness jumps sharply between frames. Re-seed and lower guidance slightly for steadier lighting.",
     DURATION_MISMATCH: "Clip duration is outside tolerance. Render again at the storyboard duration.",
@@ -74,12 +76,23 @@ def probe_video(path: str | Path) -> dict[str, Any]:
                 fps = float(num) / float(den)
         except ValueError:
             fps = None
+    frame_count = None
+    for src in (video.get("nb_frames"), video.get("nb_read_frames")):
+        try:
+            if src is not None and str(src).strip() not in {"", "N/A"}:
+                frame_count = int(src)
+                break
+        except (TypeError, ValueError):
+            continue
+    if frame_count is None and duration is not None and fps:
+        frame_count = int(round(float(duration) * float(fps)))
     return {
         "ok": True,
         "width": int(video.get("width") or 0),
         "height": int(video.get("height") or 0),
         "duration_s": duration,
         "fps": fps,
+        "frame_count": frame_count,
         "codec": video.get("codec_name"),
     }
 
@@ -145,13 +158,36 @@ def analyze_frames(frames: list[bytes]) -> dict[str, Any]:
     }
 
 
-# Full-frame mean abs diff. Normal dynamic shots use 0.8.
+# Full-frame mean abs diff on 64px gray (analyze_frames).
+# Evidence from a 46-shot Wan 2.2 i2v draft run: four shots failed FROZEN_CLIP
+# with motion 0.60, 0.54, 0.58, 0.63 against the old 0.80 cutoff. A human
+# review found they were not frozen, only low motion (mostly lighting fades).
+# Passing shots scored as low as 0.79-0.84. Lip-sync shots pass at 0.46
+# against the 0.15 bar. Each false fail burned two extra ~9 minute retries.
+# FROZEN_CLIP is now a hard fail only for genuinely static clips.
+# LOW_MOTION is a warning between the frozen bar and the old 0.80 cutoff
+# (or the shot's slow / lip-sync equivalent warn bar). Warnings pass, do
+# not retry, and do not append prompt hints.
 # Lip-sync close-ups mostly move the mouth, eyes, and a slight head tilt,
-# and intentionally slow or still shots move even less, so those use a
-# lower bar. A truly frozen still (near 0.0) still fails both.
-FROZEN_MOTION_DEFAULT = 0.8
+# and intentionally slow or still shots move even less, so those keep the
+# lower frozen bars. Those bars never exceed the default frozen bar.
+FROZEN_MOTION_DEFAULT = 0.30
 FROZEN_MOTION_LIPSYNC = 0.15
 FROZEN_MOTION_SLOW = 0.20
+LOW_MOTION_WARN_DEFAULT = 0.80
+LOW_MOTION_WARN_LIPSYNC = 0.80
+LOW_MOTION_WARN_SLOW = 0.80
+
+QA_BAR_KEYS = (
+    "frozen_motion",
+    "frozen_motion_lipsync",
+    "frozen_motion_slow",
+    "low_motion",
+    "low_motion_lipsync",
+    "low_motion_slow",
+)
+
+_QA_CLI_OVERRIDES: dict[str, float] = {}
 
 SLOW_MOTION_PHRASES = (
     "almost static",
@@ -185,12 +221,108 @@ def shot_asks_for_slow_motion(shot: dict[str, Any] | None) -> bool:
     return any(phrase in text for phrase in SLOW_MOTION_PHRASES)
 
 
+def default_qa_bars() -> dict[str, float]:
+    return {
+        "frozen_motion": FROZEN_MOTION_DEFAULT,
+        "frozen_motion_lipsync": FROZEN_MOTION_LIPSYNC,
+        "frozen_motion_slow": FROZEN_MOTION_SLOW,
+        "low_motion": LOW_MOTION_WARN_DEFAULT,
+        "low_motion_lipsync": LOW_MOTION_WARN_LIPSYNC,
+        "low_motion_slow": LOW_MOTION_WARN_SLOW,
+    }
+
+
+def _config_qa_bars() -> dict[str, float]:
+    try:
+        from opsis.hardware import load_config
+    except Exception:  # noqa: BLE001
+        return {}
+    cfg = load_config() or {}
+    raw = cfg.get("qa") if isinstance(cfg.get("qa"), dict) else cfg
+    bars: dict[str, float] = {}
+    if not isinstance(raw, dict):
+        return bars
+    for key in QA_BAR_KEYS:
+        if raw.get(key) is None:
+            continue
+        try:
+            bars[key] = float(raw[key])
+        except (TypeError, ValueError):
+            continue
+    return bars
+
+
+def set_qa_cli_overrides(overrides: dict[str, Any] | None) -> None:
+    """Replace process-wide CLI overrides for the motion bars."""
+    _QA_CLI_OVERRIDES.clear()
+    if not overrides:
+        return
+    for key in QA_BAR_KEYS:
+        if overrides.get(key) is None:
+            continue
+        _QA_CLI_OVERRIDES[key] = float(overrides[key])
+
+
+def resolved_qa_bars() -> dict[str, float]:
+    bars = default_qa_bars()
+    bars.update(_config_qa_bars())
+    bars.update(_QA_CLI_OVERRIDES)
+    # Lip-sync and slow frozen bars must never exceed the default frozen bar.
+    default_frozen = float(bars["frozen_motion"])
+    bars["frozen_motion_lipsync"] = min(float(bars["frozen_motion_lipsync"]), default_frozen)
+    bars["frozen_motion_slow"] = min(float(bars["frozen_motion_slow"]), default_frozen)
+    for frozen_key, warn_key in (
+        ("frozen_motion", "low_motion"),
+        ("frozen_motion_lipsync", "low_motion_lipsync"),
+        ("frozen_motion_slow", "low_motion_slow"),
+    ):
+        if float(bars[warn_key]) < float(bars[frozen_key]):
+            bars[warn_key] = float(bars[frozen_key])
+    return bars
+
+
 def frozen_threshold_for_shot(shot: dict[str, Any] | None) -> float:
+    bars = resolved_qa_bars()
     if shot_is_lipsync(shot):
-        return FROZEN_MOTION_LIPSYNC
+        return float(bars["frozen_motion_lipsync"])
     if shot_asks_for_slow_motion(shot):
-        return FROZEN_MOTION_SLOW
-    return FROZEN_MOTION_DEFAULT
+        return float(bars["frozen_motion_slow"])
+    return float(bars["frozen_motion"])
+
+
+def low_motion_threshold_for_shot(shot: dict[str, Any] | None) -> float:
+    bars = resolved_qa_bars()
+    if shot_is_lipsync(shot):
+        return float(bars["low_motion_lipsync"])
+    if shot_asks_for_slow_motion(shot):
+        return float(bars["low_motion_slow"])
+    return float(bars["low_motion"])
+
+
+def clip_matches_request(
+    path: str | Path,
+    *,
+    expected_duration_s: float | None = None,
+    expected_fps: float | None = None,
+    expected_frames: int | None = None,
+    duration_tolerance_s: float = 0.45,
+    fps_tolerance: float = 1.5,
+    frame_tolerance: int = 2,
+) -> bool:
+    """True when an on-disk clip matches the current render request."""
+    probe = probe_video(path)
+    if not probe.get("ok"):
+        return False
+    if expected_fps is not None and probe.get("fps") is not None:
+        if abs(float(probe["fps"]) - float(expected_fps)) > fps_tolerance:
+            return False
+    if expected_duration_s is not None and probe.get("duration_s") is not None:
+        if abs(float(probe["duration_s"]) - float(expected_duration_s)) > duration_tolerance_s:
+            return False
+    if expected_frames is not None and probe.get("frame_count") is not None:
+        if abs(int(probe["frame_count"]) - int(expected_frames)) > frame_tolerance:
+            return False
+    return True
 
 
 def resolution_is_480p_bucket(width: int, height: int) -> bool:
@@ -412,13 +544,17 @@ def collect_qa_stats(
     report: dict[str, Any] | None,
     shot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Flatten analyze_frames output, the applied frozen threshold, and probe measurements."""
+    """Flatten analyze_frames output, the applied motion bars, and probe measurements."""
     report = report or {}
     frames = report.get("frames") if isinstance(report.get("frames"), dict) else {}
     probe = report.get("probe") if isinstance(report.get("probe"), dict) else {}
     threshold = report.get("frozen_threshold")
     if threshold is None:
         threshold = frozen_threshold_for_shot(shot)
+    warn = report.get("low_motion_threshold")
+    if warn is None:
+        warn = low_motion_threshold_for_shot(shot)
+    warnings = list(report.get("warning_codes") or [])
     stats: dict[str, Any] = {
         "motion": frames.get("motion"),
         "black_ratio": frames.get("black_ratio"),
@@ -426,6 +562,8 @@ def collect_qa_stats(
         "mean_luma": frames.get("mean_luma"),
         "frame_count": frames.get("frame_count"),
         "frozen_threshold": threshold,
+        "low_motion_threshold": warn,
+        "warnings": warnings,
         "duration_s": probe.get("duration_s"),
         "fps": probe.get("fps"),
         "width": probe.get("width"),
@@ -441,7 +579,21 @@ def format_qa_stats(stats: dict[str, Any] | None) -> str:
     lines: list[str] = []
     motion = stats.get("motion")
     threshold = stats.get("frozen_threshold")
-    if motion is not None and threshold is not None:
+    warn = stats.get("low_motion_threshold")
+    warnings = stats.get("warnings") or []
+    if motion is not None and threshold is not None and warn is not None:
+        motion_f = float(motion)
+        frozen_f = float(threshold)
+        warn_f = float(warn)
+        if motion_f <= frozen_f:
+            lines.append(f"motion {motion_f:.2f} (frozen below {frozen_f:.2f})")
+        elif motion_f <= warn_f or LOW_MOTION in warnings:
+            lines.append(
+                f"motion {motion_f:.2f} low (warn below {warn_f:.2f}, frozen below {frozen_f:.2f})"
+            )
+        else:
+            lines.append(f"motion {motion_f:.2f} (frozen below {frozen_f:.2f})")
+    elif motion is not None and threshold is not None:
         lines.append(f"motion {float(motion):.2f} (frozen below {float(threshold):.2f})")
     elif motion is not None:
         lines.append(f"motion {float(motion):.2f}")
@@ -476,14 +628,18 @@ def evaluate_shot(
     fps_tolerance: float = 1.5,
     black_ratio_fail: float = 0.85,
     frozen_motion_max: float | None = None,
+    low_motion_warn: float | None = None,
     flicker_jump_min: float = 70.0,
     allow_aspect_bucket: bool = False,
     shot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     probe = probe_video(path)
     codes: list[str] = []
+    warnings: list[str] = []
     if frozen_motion_max is None:
         frozen_motion_max = frozen_threshold_for_shot(shot)
+    if low_motion_warn is None:
+        low_motion_warn = low_motion_threshold_for_shot(shot)
     if not probe.get("ok"):
         codes.append(INVALID_VIDEO)
         return {
@@ -491,6 +647,7 @@ def evaluate_shot(
             "path": Path(path).name,
             "failure_codes": codes,
             "failure_details": list(codes),
+            "warning_codes": [],
             "hints": [HINTS[c] for c in codes],
             "probe": probe,
             "expected": {
@@ -501,6 +658,7 @@ def evaluate_shot(
             },
             "frames": {},
             "frozen_threshold": frozen_motion_max,
+            "low_motion_threshold": low_motion_warn,
         }
 
     frames = decode_gray_frames(path)
@@ -534,6 +692,8 @@ def evaluate_shot(
         codes.append(BLACK_FRAMES)
     elif stats["frame_count"] > 1 and stats["motion"] <= frozen_motion_max:
         codes.append(FROZEN_CLIP)
+    elif stats["frame_count"] > 1 and stats["motion"] <= low_motion_warn:
+        warnings.append(LOW_MOTION)
 
     if stats["frame_count"] > 1 and stats["max_luma_jump"] >= flicker_jump_min and BLACK_FRAMES not in codes:
         codes.append(FLICKER_SPIKE)
@@ -552,6 +712,7 @@ def evaluate_shot(
         "height": probe.get("height"),
         "duration_s": probe.get("duration_s"),
         "fps": probe.get("fps"),
+        "frame_count": probe.get("frame_count"),
     }
     details = format_qa_failures(
         ordered,
@@ -566,6 +727,7 @@ def evaluate_shot(
         "path": Path(path).name,
         "failure_codes": ordered,
         "failure_details": details,
+        "warning_codes": list(warnings),
         "hints": [HINTS[c] for c in ordered],
         "probe": probe_out,
         "expected": {
@@ -576,4 +738,5 @@ def evaluate_shot(
         },
         "frames": stats,
         "frozen_threshold": frozen_motion_max,
+        "low_motion_threshold": low_motion_warn,
     }

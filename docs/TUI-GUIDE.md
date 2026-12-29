@@ -167,7 +167,7 @@ Passed 12  Failed 1  Retrying 1  Active 1  Pending 30  Skipped 2  33%  Elapsed 1
 | **Clip E/M** | Expected storyboard clip length vs measured length of the rendered clip, for example `6.94s / 6.94s`. Before a clip exists the measured side is `--`. A trailing `!` means the measured length differs from expected by more than the QA duration tolerance (0.45s). |
 | **Render** | Wall-clock GPU time for that shot, including every retry. `--` while queued, a live elapsed value such as `4m 12s` while running, `11m 14s` when finished, and `reused` when the clip was kept from an earlier pass. |
 | **Try/Seed** | Attempt number and seed, for example `2 / 1000`. |
-| **QA** | Last QA failure, including while a retry is running, for example `RESOLUTION_MISMATCH (got 832x464, expected 832x480)`. Empty when the latest finished attempt passed. |
+| **QA** | Last QA failure, including while a retry is running, for example `RESOLUTION_MISMATCH (got 832x464, expected 832x480)`. A passed shot with little motion shows `warn LOW_MOTION`, which is a warning rather than a failure. Empty when the latest finished attempt passed with no warning. |
 
 `Clip E/M` is media length, not render time. A 7-second clip can still take many minutes of GPU work; that cost is the **Render** column.
 
@@ -227,7 +227,7 @@ When the attempt recorded QA stats, inspect and the right-hand detail panel also
 
 ```text
 FROZEN_CLIP
-motion 0.52 (frozen below 0.80)
+motion 0.12 (frozen below 0.30)
 black ratio 0.00
 luma jump 1.20
 mean luma 40.0
@@ -235,7 +235,14 @@ frames 48
 measured 2.00s, 24.00 fps, 832x480
 ```
 
-`motion` is the mean frame-to-frame change. The frozen threshold is the bar that was actually applied to that shot (`0.80` for a normal shot, lower for lip-sync or intentionally slow shots). Older `manifest.json` files that only stored the failure code still open; inspect then shows the code without the extra lines.
+A passed shot with little motion, often a lighting fade, shows a warning instead of a failure:
+
+```text
+warn LOW_MOTION
+motion 0.58 low (warn below 0.80, frozen below 0.30)
+```
+
+`motion` is the mean frame-to-frame change. `FROZEN_CLIP` is a hard fail only below the frozen bar (`0.30` for a normal shot, `0.15` for lip-sync, `0.20` for intentionally slow shots). `LOW_MOTION` is a warning between that frozen bar and `0.80`. A warning does not retry the shot. Older `manifest.json` files that only stored the failure code still open; inspect then shows the code without the extra lines.
 
 To recompute the same stats for clips already on disk, without rendering:
 
@@ -246,9 +253,17 @@ opsis qa-stats shots.json --out-dir renders --shot shot-001 --json
 
 `--shot` accepts `shot-001` or `001`. `--json` prints the numeric fields for a script or a small model. This command does not change QA thresholds and does not write a new render.
 
-Other codes you may see: `BLACK_FRAMES`, `FROZEN_CLIP`, `INVALID_VIDEO`, `FLICKER_SPIKE`, `UNKNOWN_MODEL_TYPE`. Press `Esc` to close the inspect panel.
+To re-check failed shots after a threshold change, without rendering:
 
-The contact sheet (`c`, or `contact-sheet.jpg` in the output folder) is the fastest way to scan every shot at once. `FAIL` on a tile marks a shot that did not pass QA.
+1. Confirm no render worker is alive for that output folder.
+2. Run `opsis requalify shots.json --out-dir renders`.
+3. Add `--dry-run` first if you only want the report.
+4. Add `--shot shot-009` (repeat `--shot` for more ids) to limit the check.
+5. If a shot now passes, `manifest.json` is updated so `opsis assemble` can use the existing clip.
+
+Other codes you may see: `BLACK_FRAMES`, `FROZEN_CLIP`, `LOW_MOTION`, `INVALID_VIDEO`, `FLICKER_SPIKE`, `UNKNOWN_MODEL_TYPE`. Press `Esc` to close the inspect panel.
+
+The contact sheet (`c`, or `contact-sheet.jpg` in the output folder) is the fastest way to scan every shot at once. `FAIL` on a tile marks a shot that did not pass QA. `WARN` marks a passed shot with `LOW_MOTION`.
 
 ## Leave the dashboard without killing the render
 

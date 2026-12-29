@@ -225,6 +225,8 @@ def save_config(selection: dict[str, Any], path: Path | None = None) -> Path:
         value = selection.get(key) or previous.get(key)
         if value:
             payload[key] = str(value)
+    if isinstance(previous.get("qa"), dict):
+        payload["qa"] = previous["qa"]
     target.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return target
 
