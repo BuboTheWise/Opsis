@@ -45,6 +45,7 @@ def test_produce_and_resume_emit_events(tmp_path: Path, capsys) -> None:
         "produce", str(shots), "--out-dir", str(tmp_path / "renders"),
         "--backend", "mock", "--json", "--progress-jsonl", str(events),
         "--no-unload-ollama", "--no-restore-ollama",
+        "--allow-t2v-fallback",
     ])
     captured = capsys.readouterr()
     assert code == 0, captured.err
@@ -69,6 +70,7 @@ def test_produce_and_resume_emit_events(tmp_path: Path, capsys) -> None:
         "produce", str(shots), "--out-dir", str(tmp_path / "renders"),
         "--backend", "mock", "--json", "--resume", "--progress-jsonl", str(events2),
         "--no-unload-ollama", "--no-restore-ollama",
+        "--allow-t2v-fallback",
     ])
     captured = capsys.readouterr()
     json.loads(captured.out)
@@ -101,6 +103,7 @@ def test_progress_path_collision_and_omit_flag(tmp_path: Path, capsys) -> None:
         "produce", str(shots), "--out-dir", str(tmp_path / "renders"),
         "--backend", "mock", "--progress-jsonl", str(shots),
         "--no-unload-ollama",
+        "--allow-t2v-fallback",
     ])
     captured = capsys.readouterr()
     assert code == 2
@@ -109,6 +112,7 @@ def test_progress_path_collision_and_omit_flag(tmp_path: Path, capsys) -> None:
         "produce", str(shots), "--out-dir", str(tmp_path / "renders2"),
         "--backend", "mock", "--json",
         "--no-unload-ollama", "--no-restore-ollama",
+        "--allow-t2v-fallback",
     ])
     assert code == 0
     assert not (tmp_path / "renders2" / "produce.events.jsonl").exists()

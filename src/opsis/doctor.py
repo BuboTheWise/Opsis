@@ -94,6 +94,7 @@ def run_doctor(
     ollama_url: str | None = None,
     profile: str | None = None,
     gpu: str | int | None = None,
+    storyboard: str | Path | None = None,
 ) -> dict[str, Any]:
     root = Path(install_dir) if install_dir else Path.cwd()
     ffmpeg = _which("ffmpeg")
@@ -142,6 +143,22 @@ def run_doctor(
         },
         "disk": disk,
     }
+    board_path = Path(storyboard) if storyboard else (root / "shots.json")
+    if board_path.is_file():
+        from opsis.keyframes import keyframes_command, missing_keyframe_ids
+        from opsis.schema import load_json, validate_storyboard
+
+        try:
+            board = validate_storyboard(load_json(board_path))
+            missing = missing_keyframe_ids(board, board_path.resolve().parent)
+            command = keyframes_command(board_path, missing) if missing else None
+            checks["keyframes"] = {
+                "ok": not missing,
+                "missing": missing,
+                "fix": None if not missing else f"Generate missing keyframes: {command}",
+            }
+        except (OSError, ValueError) as exc:
+            checks["keyframes"] = {"ok": False, "missing": [], "fix": str(exc)}
     # GPU and WanGP are warnings on a planning host, not hard failures for the CLI itself.
     required_ok = bool(ffmpeg and ffprobe and disk["ok"])
     warnings = []
@@ -153,6 +170,9 @@ def run_doctor(
         warnings.append("WanGP is not installed yet. Run ./bootstrap.sh to autodetect a hardware profile.")
     if not reachable:
         warnings.append("Ollama is not reachable. VRAM handoff will be skipped.")
+    key_check = checks.get("keyframes") or {}
+    if key_check and not key_check.get("ok"):
+        warnings.append(str(key_check.get("fix") or "i2v shots are missing keyframes."))
     return {
         "ok": required_ok and bool(hardware.get("ok", True)),
         "checks": checks,

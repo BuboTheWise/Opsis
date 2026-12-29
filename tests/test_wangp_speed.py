@@ -199,17 +199,17 @@ def _write_board(tmp_path: Path) -> Path:
 
 def test_manifest_records_quality(tmp_path: Path) -> None:
     board = _write_board(tmp_path)
-    manifest, _ = produce(board, tmp_path / "out", backend_name="mock", unload_ollama=False, quality="draft")
+    manifest, _ = produce(board, tmp_path / "out", backend_name="mock", unload_ollama=False, quality="draft", allow_t2v_fallback=True)
     assert manifest["quality"] == "draft"
-    manifest, _ = produce(board, tmp_path / "out2", backend_name="mock", unload_ollama=False)
+    manifest, _ = produce(board, tmp_path / "out2", backend_name="mock", unload_ollama=False, allow_t2v_fallback=True)
     assert manifest["quality"] == "final"
 
 
 def test_cli_quality_flag(tmp_path: Path, capsys) -> None:
     board = _write_board(tmp_path)
-    code = main(["produce", str(board), "--backend", "mock", "--quality", "draft", "--no-unload-ollama", "--out-dir", str(tmp_path / "o"), "--json"])
+    code = main(["produce", str(board), "--backend", "mock", "--quality", "draft", "--no-unload-ollama", "--out-dir", str(tmp_path / "o"), "--json", "--allow-t2v-fallback"])
     assert code == 0
     manifest = json.loads((tmp_path / "o" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["quality"] == "draft"
     with pytest.raises(SystemExit):
-        main(["produce", str(board), "--quality", "ultra"])
+        main(["produce", str(board), "--quality", "ultra", "--allow-t2v-fallback"])

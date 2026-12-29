@@ -1041,6 +1041,7 @@ def run_worker(
                                         quality=queue_info.get("quality"),
                                         capable_only=True,
                                         allow_5b_fallback=allow_5b_fallback,
+                                        allow_t2v_fallback=True,
                                         worker_render=True,
                                     )
                                     rec = (manifest.get("selected_clips") or {}).get(sid) or {}

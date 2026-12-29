@@ -38,6 +38,7 @@ def _config(tmp_path: Path, shots: Path) -> dict:
         "audio": None,
         "quality": "draft",
         "quality_changed": False,
+        "allow_t2v_fallback": True,
     }
 
 

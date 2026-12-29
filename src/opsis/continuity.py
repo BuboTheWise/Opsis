@@ -279,6 +279,16 @@ def lint_storyboard(board: dict[str, Any], *, storyboard_dir: str | Path | None 
                     "'holds the iron by the handle'."
                 )
         # Timeline checks stay in schema; lint adds continuity only.
+    if storyboard_dir is not None:
+        from opsis.keyframes import keyframes_command, missing_keyframe_ids
+
+        missing = missing_keyframe_ids(board, storyboard_dir)
+        if missing:
+            command = keyframes_command(Path(storyboard_dir) / "shots.json", missing)
+            errors.append(
+                f"missing keyframes for i2v shots: {', '.join(missing)}. "
+                f"Generate them with {command}."
+            )
     # Coverage: shots must be contiguous if present.
     shots = list(board.get("shots") or [])
     for prev, nxt in zip(shots, shots[1:]):

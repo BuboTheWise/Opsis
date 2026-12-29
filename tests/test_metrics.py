@@ -217,7 +217,7 @@ def test_produce_writes_metrics_json(tmp_path: Path) -> None:
     }
     path = tmp_path / "shots.json"
     path.write_text(json.dumps(board), encoding="utf-8")
-    manifest, code = produce(path, tmp_path / "renders", backend_name="mock")
+    manifest, code = produce(path, tmp_path / "renders", backend_name="mock", allow_t2v_fallback=True)
     assert code == 0
     local = json.loads((tmp_path / "renders" / "metrics.json").read_text(encoding="utf-8"))
     assert local["schema"] == "opsis-metrics/1"

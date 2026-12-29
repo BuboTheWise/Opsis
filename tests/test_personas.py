@@ -349,7 +349,7 @@ def test_produce_and_assemble_burn_lyrics(monkeypatch, tmp_path):
     path = tmp_path / "shots.json"
     path.write_text(json.dumps(board))
     out = tmp_path / "run"
-    code = main(["produce", str(path), "--backend", "mock", "--out-dir", str(out), "--no-unload-ollama", "--burn-lyrics", "--json"])
+    code = main(["produce", str(path), "--backend", "mock", "--out-dir", str(out), "--no-unload-ollama", "--burn-lyrics", "--json", "--allow-t2v-fallback"])
     assert code == 0
     manifest = json.loads((out / "manifest.json").read_text())
     assert manifest["lyrics"]["burned"] is True
@@ -370,7 +370,7 @@ def test_produce_manifest_records_persona(monkeypatch, tmp_path):
     path = tmp_path / "shots.json"
     path.write_text(json.dumps(board))
     out = tmp_path / "run"
-    assert main(["produce", str(path), "--backend", "mock", "--out-dir", str(out), "--no-unload-ollama", "--persona", "singer", "--test", "1", "--json"]) == 0
+    assert main(["produce", str(path), "--backend", "mock", "--out-dir", str(out), "--no-unload-ollama", "--persona", "singer", "--test", "1", "--json", "--allow-t2v-fallback"]) == 0
     manifest = json.loads((out / "manifest.json").read_text())
     assert manifest["personas"]["personas"]["singer"]["found"] is True
     assert "shot-001" in manifest["attachments"]

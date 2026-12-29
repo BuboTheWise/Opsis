@@ -127,7 +127,7 @@ def project(tmp_path: Path, monkeypatch):
 def test_contact_sheets_for_renders_keyframes_and_video(project: Path, monkeypatch):
     board = _board(project)
     out = project / "renders"
-    manifest, code = produce(board, out, backend_name="mock", unload_ollama=False)
+    manifest, code = produce(board, out, backend_name="mock", unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0
     assert manifest["outputs"]["contact_sheet"] == "contact-sheet.jpg"
     _jpeg(out / "contact-sheet.jpg")
@@ -169,7 +169,7 @@ def test_contact_sheet_marks_best_effort_and_works_without_pillow(project: Path,
     doc["shots"][1]["mock_fail_mode"] = "frozen"
     board.write_text(json.dumps(doc))
     out = project / "renders"
-    manifest, code = produce(board, out, backend_name="mock", max_attempts=1, allow_best_effort=True, unload_ollama=False)
+    manifest, code = produce(board, out, backend_name="mock", max_attempts=1, allow_best_effort=True, unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0
     assert manifest["status"] == "best_effort"
     tiles, _ = contact_sheet.collect_tiles(out)
@@ -190,7 +190,7 @@ def test_contact_sheet_marks_best_effort_and_works_without_pillow(project: Path,
 def test_partial_and_failed_runs_still_make_contact_sheet(project: Path):
     board = _board(project)
     out = project / "preview"
-    manifest, code = produce(board, out, backend_name="mock", test_count=1, unload_ollama=False)
+    manifest, code = produce(board, out, backend_name="mock", test_count=1, unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0
     _jpeg(out / "contact-sheet.jpg")
 
@@ -199,7 +199,7 @@ def test_partial_and_failed_runs_still_make_contact_sheet(project: Path):
     doc["shots"][0]["mock_fail_mode"] = "missing"
     board.write_text(json.dumps(doc))
     failed = project / "failed"
-    manifest, code = produce(board, failed, backend_name="mock", max_attempts=1, unload_ollama=False)
+    manifest, code = produce(board, failed, backend_name="mock", max_attempts=1, unload_ollama=False, allow_t2v_fallback=True)
     assert code == 3
     assert manifest["outputs"]["contact_sheet"] == "contact-sheet.jpg"
     tiles, _ = contact_sheet.collect_tiles(failed)
@@ -214,7 +214,7 @@ def test_contact_sheet_error_does_not_fail_render(project: Path, monkeypatch, ca
 
     monkeypatch.setattr(contact_sheet, "render_tiles", broken)
     out = project / "renders"
-    manifest, code = produce(board, out, backend_name="mock", unload_ollama=False)
+    manifest, code = produce(board, out, backend_name="mock", unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0
     assert (out / "final.mp4").is_file()
     assert "contact_sheet" not in manifest["outputs"]
@@ -224,7 +224,7 @@ def test_contact_sheet_error_does_not_fail_render(project: Path, monkeypatch, ca
 def test_assemble_cli_generates_contact_sheet_and_preserves_resume_data(project: Path):
     board = _board(project, count=2)
     out = project / "renders"
-    _, code = produce(board, out, backend_name="mock", unload_ollama=False)
+    _, code = produce(board, out, backend_name="mock", unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0
     (out / "contact-sheet.jpg").unlink()
     assert main([
@@ -246,7 +246,7 @@ def test_resume_renders_only_missing_and_failed_shots(project: Path, capsys):
     board.write_text(json.dumps(doc))
     out = project / "renders"
     audio = _audio(project / "song.wav")
-    _, code = produce(board, out, backend_name="mock", max_attempts=1, allow_best_effort=True, audio=audio, unload_ollama=False)
+    _, code = produce(board, out, backend_name="mock", max_attempts=1, allow_best_effort=True, audio=audio, unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0
     first = (out / "shots" / "shot-001-a1.mp4").read_bytes()
     (out / "shots" / "shot-002-a1.mp4").unlink()
@@ -258,7 +258,7 @@ def test_resume_renders_only_missing_and_failed_shots(project: Path, capsys):
     capsys.readouterr()
 
     engine = Recording()
-    manifest, code = produce(board, out, backend=engine, resume=True, unload_ollama=False)
+    manifest, code = produce(board, out, backend=engine, resume=True, unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0, manifest
     assert engine.calls == [("shot-002", 2), ("shot-003", 2)]
     assert "[opsis] reusing 1 existing shot(s); rendering 2 shot(s): shot-002, shot-003" in capsys.readouterr().err
@@ -269,7 +269,7 @@ def test_resume_renders_only_missing_and_failed_shots(project: Path, capsys):
     _jpeg(out / "contact-sheet.jpg")
 
     again = Recording()
-    manifest, code = produce(board, out, backend=again, resume=True, unload_ollama=False)
+    manifest, code = produce(board, out, backend=again, resume=True, unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0
     assert again.calls == []
 
@@ -277,11 +277,11 @@ def test_resume_renders_only_missing_and_failed_shots(project: Path, capsys):
 def test_resume_without_manifest_checks_clips_on_disk(project: Path):
     board = _board(project, count=2)
     out = project / "renders"
-    _, code = produce(board, out, backend_name="mock", unload_ollama=False)
+    _, code = produce(board, out, backend_name="mock", unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0
     (out / "manifest.json").unlink()
     engine = Recording()
-    _, code = produce(board, out, backend=engine, resume=True, unload_ollama=False)
+    _, code = produce(board, out, backend=engine, resume=True, unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0
     assert engine.calls == []
 
@@ -290,7 +290,7 @@ def test_rerender_changes_only_requested_shot_and_rebuilds_full_cut(project: Pat
     board = _board(project)
     out = project / "renders"
     audio = _audio(project / "song.wav")
-    _, code = produce(board, out, backend_name="mock", audio=audio, quality="draft", unload_ollama=False)
+    _, code = produce(board, out, backend_name="mock", audio=audio, quality="draft", unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0
     untouched = {
         name: ((out / "shots" / name).read_bytes(), (out / "shots" / name).stat().st_mtime_ns)
@@ -300,7 +300,7 @@ def test_rerender_changes_only_requested_shot_and_rebuilds_full_cut(project: Pat
     capsys.readouterr()
 
     # No --backend: the CLI continues with the backend recorded by the previous run.
-    code = main(["produce", str(board), "--out-dir", str(out), "--rerender", "002", "--no-unload-ollama", "--json"])
+    code = main(["produce", str(board), "--out-dir", str(out), "--rerender", "002", "--no-unload-ollama", "--json", "--allow-t2v-fallback"])
     assert code == 0
     captured = capsys.readouterr()
     assert "[opsis] reusing 2 existing shot(s); rendering 1 shot(s): shot-002" in captured.err
@@ -334,10 +334,10 @@ def test_rerender_keeps_other_best_effort_shots(project: Path):
     doc["shots"][0]["mock_fail_mode"] = "frozen"
     board.write_text(json.dumps(doc))
     out = project / "renders"
-    _, code = produce(board, out, backend_name="mock", max_attempts=1, allow_best_effort=True, unload_ollama=False)
+    _, code = produce(board, out, backend_name="mock", max_attempts=1, allow_best_effort=True, unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0
     engine = Recording()
-    manifest, code = produce(board, out, backend=engine, rerender="shot-003", max_attempts=1, unload_ollama=False)
+    manifest, code = produce(board, out, backend=engine, rerender="shot-003", max_attempts=1, unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0
     assert engine.calls == [("shot-003", 2)]
     assert manifest["status"] == "best_effort"
@@ -348,9 +348,9 @@ def test_rerender_keeps_other_best_effort_shots(project: Path):
 def test_rerender_rejects_unknown_or_conflicting_selection(project: Path):
     board = _board(project, count=1)
     out = project / "renders"
-    assert main(["produce", str(board), "--out-dir", str(out), "--backend", "mock", "--rerender", "099", "--json"]) == 2
-    assert main(["produce", str(board), "--out-dir", str(out), "--backend", "mock", "--rerender", "001", "--test", "1", "--json"]) == 2
-    assert main(["produce", str(board), "--out-dir", str(out), "--backend", "mock", "--rerender", "", "--json"]) == 2
+    assert main(["produce", str(board), "--out-dir", str(out), "--backend", "mock", "--rerender", "099", "--json", "--allow-t2v-fallback"]) == 2
+    assert main(["produce", str(board), "--out-dir", str(out), "--backend", "mock", "--rerender", "001", "--test", "1", "--json", "--allow-t2v-fallback"]) == 2
+    assert main(["produce", str(board), "--out-dir", str(out), "--backend", "mock", "--rerender", "", "--json", "--allow-t2v-fallback"]) == 2
 
 
 def test_interrupted_run_can_resume(project: Path):
@@ -364,9 +364,9 @@ def test_interrupted_run_can_resume(project: Path):
 
     out = project / "renders"
     with pytest.raises(KeyboardInterrupt):
-        produce(board, out, backend=Interrupt(), unload_ollama=False)
+        produce(board, out, backend=Interrupt(), unload_ollama=False, allow_t2v_fallback=True)
     engine = Recording()
-    _, code = produce(board, out, backend=engine, resume=True, unload_ollama=False)
+    _, code = produce(board, out, backend=engine, resume=True, unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0
     assert [sid for sid, _ in engine.calls] == ["shot-002", "shot-003"]
 

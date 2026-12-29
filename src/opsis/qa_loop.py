@@ -28,6 +28,14 @@ class ShotSelectionError(ValueError):
     """Raised when --test or --shots cannot be applied."""
 
 
+class MissingKeyframeError(ValueError):
+    """Raised when i2v shots have no start keyframe and fallback is not allowed."""
+
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self.payload = payload
+        super().__init__(str(payload.get("error") or "missing keyframes"))
+
+
 def _normalize_shot_token(token: str) -> str:
     return token.strip()
 
@@ -242,6 +250,7 @@ def produce(
     allow_5b_fallback: bool = False,
     worker_render: bool = False,
     pilot: bool = False,
+    allow_t2v_fallback: bool = False,
 ) -> tuple[dict[str, Any], int]:
     out = Path(out_dir)
     from opsis.run_guard import clear_produce_lock, write_produce_lock
@@ -277,6 +286,7 @@ def produce(
             allow_5b_fallback=allow_5b_fallback,
             worker_render=worker_render,
             pilot=pilot,
+            allow_t2v_fallback=allow_t2v_fallback,
         )
     finally:
         clear_produce_lock(out)
@@ -311,6 +321,7 @@ def _produce_locked(
     allow_5b_fallback: bool = False,
     worker_render: bool = False,
     pilot: bool = False,
+    allow_t2v_fallback: bool = False,
 ) -> tuple[dict[str, Any], int]:
     from opsis.storyboard import prepare_board
     from opsis.contact_sheet import auto_contact_sheet, read_manifest, relative_location
@@ -384,6 +395,17 @@ def _produce_locked(
     if shard_pair:
         shard_ids = {str(shot["id"]) for shot in shard_shots(board["shots"], shard_pair)}
         selected_shots = [shot for shot in selected_shots if str(shot["id"]) in shard_ids]
+
+    if not allow_t2v_fallback:
+        from opsis.keyframes import missing_keyframe_error, missing_keyframe_ids
+
+        missing = missing_keyframe_ids(
+            board,
+            board_path.resolve().parent,
+            [str(shot["id"]) for shot in selected_shots],
+        )
+        if missing:
+            raise MissingKeyframeError(missing_keyframe_error(board_path, missing))
 
     capability_skipped: list[str] = []
     capability_downgraded: list[str] = []
@@ -803,6 +825,9 @@ def _produce_locked(
                     from opsis.backends import attach_shot_media
 
                     attach_shot_media(shot, board, out, audio_fallback=audio)
+                    from opsis.keyframes import note_missing_keyframe_fallback
+
+                    note_missing_keyframe_fallback(shot, quality)
                 progress_attempted = True
                 progress.start(
                     progress_id, attempt,
@@ -816,6 +841,10 @@ def _produce_locked(
                 except Exception as exc:
                     progress.finish(progress_id, "failed", redact_text(f"{exc.__class__.__name__}: {exc}"))
                     raise
+                if isinstance(engine, WanGPCliBackend):
+                    from opsis.keyframes import note_missing_keyframe_fallback
+
+                    note_missing_keyframe_fallback(shot, quality)
                 if shot.get("_attachment_notes"):
                     attachment_log[shot["id"]] = dict(shot["_attachment_notes"])
                 if not rendered.ok:
@@ -898,6 +927,9 @@ def _produce_locked(
                     "backend_detail": rendered.detail,
                     "wall_s": round(time.time() - attempt_started, 1),
                 }
+                fallback = (shot.get("_attachment_notes") or {}).get("model_fallback")
+                if fallback:
+                    record["model_fallback"] = fallback
                 attempts.append(record)
                 if not qa.get("ok"):
                     details = list(qa.get("failure_details") or [])

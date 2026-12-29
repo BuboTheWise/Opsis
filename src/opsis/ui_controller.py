@@ -374,6 +374,17 @@ class Controller:
     def start(self, action: str, item_ids: list[str] | None = None) -> None:
         if self.running:
             raise ValueError("A command is already running.")
+        if action in {"start", "pilot", "reroll"} and str(self.state.get("active_step") or "") == "produce":
+            from opsis.keyframes import missing_keyframe_error, missing_keyframe_ids
+            from opsis.schema import load_json, validate_storyboard
+            from opsis.storyboard import prepare_board
+
+            board_path = Path(self.config["input"]).resolve()
+            board = validate_storyboard(load_json(board_path))
+            board, _ = prepare_board(board, storyboard_dir=board_path.parent)
+            missing = missing_keyframe_ids(board, board_path.parent)
+            if missing and not self.config.get("allow_t2v_fallback"):
+                raise ValueError(missing_keyframe_error(board_path, missing)["error"])
         argv = build_command(self.config, self.state, action, item_ids)
         event_step = "contact-sheet" if action == "contact-sheet" else str(self.state.get("active_step") or "produce")
         events = _events_path(self.config, event_step)

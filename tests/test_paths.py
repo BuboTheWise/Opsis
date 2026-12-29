@@ -78,7 +78,7 @@ def test_produce_json_includes_detach_and_reattach(tmp_path: Path, capsys) -> No
         '"motion_prompt":"slow camera move","mode":"i2v","lip_sync":false,"model":"wan2.2-ti2v-5b"}]}',
         encoding="utf-8",
     )
-    code = main(["produce", str(shots), "--out-dir", str(tmp_path / "renders"), "--backend", "mock", "--json"])
+    code = main(["produce", str(shots), "--out-dir", str(tmp_path / "renders"), "--backend", "mock", "--json", "--allow-t2v-fallback"])
     payload = json.loads(capsys.readouterr().out)
     assert code == 0
     assert "human_command" in payload

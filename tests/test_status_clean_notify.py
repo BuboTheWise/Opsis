@@ -44,7 +44,7 @@ def _board(tmp_path: Path) -> Path:
 def test_status_after_mock_produce(tmp_path: Path, capsys) -> None:
     shots = _board(tmp_path)
     out = tmp_path / "renders"
-    produce(shots, out, backend_name="mock", unload_ollama=False, quality="draft")
+    produce(shots, out, backend_name="mock", unload_ollama=False, quality="draft", allow_t2v_fallback=True)
     payload = job_status(shots, out)
     assert payload["progress"]["passed"] == 1
     assert payload["progress"]["pending"] == 0
@@ -63,7 +63,7 @@ def test_status_after_mock_produce(tmp_path: Path, capsys) -> None:
 def test_clean_dry_run_keeps_passed_clip(tmp_path: Path) -> None:
     shots = _board(tmp_path)
     out = tmp_path / "renders"
-    produce(shots, out, backend_name="mock", unload_ollama=False, quality="draft")
+    produce(shots, out, backend_name="mock", unload_ollama=False, quality="draft", allow_t2v_fallback=True)
     passed = out / "shots" / "shot-001-a1.mp4"
     stale = out / "shots" / "shot-001-a0.mp4"
     stale.write_bytes(b"stale")

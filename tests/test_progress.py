@@ -242,6 +242,7 @@ def test_produce_progress_resume_and_json(env, monkeypatch, capsys):
     base = [
         "produce", str(board), "--backend", "mock", "--out-dir", str(out),
         "--no-unload-ollama", "--max-attempts", "1",
+        "--allow-t2v-fallback",
     ]
 
     active["fail"] = {"shot-002", "shot-004"}
@@ -273,7 +274,7 @@ def test_produce_retry_and_exception_progress(env, monkeypatch, capsys):
 
     manifest, code = produce(
         board, root / "run", backend_name="mock", max_attempts=2,
-        unload_ollama=False, assemble=False,
+        unload_ollama=False, assemble=False, allow_t2v_fallback=True,
     )
     assert code == 0, manifest
     result = lines(capsys.readouterr().err)
@@ -289,7 +290,7 @@ def test_produce_retry_and_exception_progress(env, monkeypatch, capsys):
             raise RuntimeError("backend stopped")
 
     with pytest.raises(RuntimeError, match="backend stopped"):
-        produce(board, root / "broken", backend=Broken(), unload_ollama=False, assemble=False)
+        produce(board, root / "broken", backend=Broken(), unload_ollama=False, assemble=False, allow_t2v_fallback=True)
     result = lines(capsys.readouterr().err)
     assert result[-1] == (
         "[opsis] [1/1 · 100%] render shot-001 failed in 5s: RuntimeError: backend stopped (elapsed 5s)"

@@ -70,7 +70,7 @@ def test_produce_retries_failed_shot_and_succeeds(tmp_path: Path) -> None:
     path = tmp_path / "shots.json"
     path.write_text(json.dumps(board), encoding="utf-8")
     out = tmp_path / "run"
-    manifest, code = produce(path, out, backend_name="mock", max_attempts=3, unload_ollama=False)
+    manifest, code = produce(path, out, backend_name="mock", max_attempts=3, unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0, manifest
     assert manifest["status"] == "passed"
     assert manifest["shipped"] is True
@@ -100,7 +100,7 @@ def test_produce_all_fail_exits_3_and_does_not_ship(tmp_path: Path) -> None:
     path = tmp_path / "shots.json"
     path.write_text(json.dumps(board), encoding="utf-8")
     out = tmp_path / "run"
-    manifest, code = produce(path, out, backend_name="mock", max_attempts=3, unload_ollama=False)
+    manifest, code = produce(path, out, backend_name="mock", max_attempts=3, unload_ollama=False, allow_t2v_fallback=True)
     assert code == 3
     assert manifest["status"] == "failed"
     assert manifest["shipped"] is False

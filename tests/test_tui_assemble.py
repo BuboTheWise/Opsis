@@ -50,7 +50,7 @@ def _project(tmp_path: Path) -> tuple[Path, Path, Path]:
     shots = nested / "shots.json"
     shots.write_text(json.dumps(board), encoding="utf-8")
     out = nested / "renders"
-    manifest, code = produce(shots, out, backend_name="mock", audio=audio, unload_ollama=False)
+    manifest, code = produce(shots, out, backend_name="mock", audio=audio, unload_ollama=False, allow_t2v_fallback=True)
     assert code == 0, manifest
     (out / "final.mp4").unlink(missing_ok=True)
     return shots, out, audio

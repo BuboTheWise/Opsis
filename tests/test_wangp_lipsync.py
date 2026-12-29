@@ -131,7 +131,7 @@ def test_unknown_model_stops_after_one_attempt(tmp_path: Path, exit_code: int) -
     board = tmp_path / "shots.json"
     board.write_text(json.dumps(_board(_shot())), encoding="utf-8")
     backend = WanGPCliBackend(wangp_dir=engine_dir, python_exe=sys.executable)
-    manifest, code = produce(board, out, backend=backend, max_attempts=3, unload_ollama=False)
+    manifest, code = produce(board, out, backend=backend, max_attempts=3, unload_ollama=False, allow_t2v_fallback=True)
 
     assert code == 3
     assert calls.read_text(encoding="utf-8") == "call\n"
@@ -158,7 +158,7 @@ def test_other_backend_unknown_model_is_not_retried(tmp_path: Path) -> None:
     board = tmp_path / "shots.json"
     board.write_text(json.dumps(_board(_shot())), encoding="utf-8")
     backend = Failing()
-    manifest, code = produce(board, tmp_path / "run", backend=backend, max_attempts=3, unload_ollama=False)
+    manifest, code = produce(board, tmp_path / "run", backend=backend, max_attempts=3, unload_ollama=False, allow_t2v_fallback=True)
     assert code == 3
     assert backend.calls == 1
     assert manifest["attempts"][0]["failure_codes"] == ["UNKNOWN_MODEL_TYPE"]

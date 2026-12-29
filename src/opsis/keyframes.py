@@ -401,6 +401,102 @@ def _record_location(storyboard_dir: Path, sid: str, path: Path) -> None:
         index_path.unlink()
 
 
+def shot_needs_keyframe(shot: dict[str, Any]) -> bool:
+    """I2V and lip-sync shots need a start still. Continuations reuse the previous clip."""
+    from opsis.scenes import is_continuation_shot
+
+    if is_continuation_shot(shot):
+        return False
+    mode = str(shot.get("mode") or "i2v")
+    return mode in {"i2v", "s2v"} or bool(shot.get("lip_sync"))
+
+
+def missing_keyframe_ids(
+    board: dict[str, Any],
+    storyboard_dir: str | Path,
+    shot_ids: list[str] | None = None,
+) -> list[str]:
+    """Return i2v/s2v shot ids whose start keyframe is not on disk."""
+    from opsis.backends import attach_shot_media
+
+    wanted = set(shot_ids) if shot_ids is not None else None
+    missing: list[str] = []
+    base = Path(storyboard_dir)
+    for shot in board.get("shots") or []:
+        sid = str(shot.get("id") or "")
+        if wanted is not None and sid not in wanted:
+            continue
+        if not shot_needs_keyframe(shot):
+            continue
+        probe = dict(shot)
+        probe["_opsis"] = dict(shot.get("_opsis") or {})
+        probe["_opsis"]["storyboard_dir"] = str(base)
+        notes = attach_shot_media(probe, board, base)
+        if not notes.get("image_start"):
+            missing.append(sid)
+    return missing
+
+
+def keyframes_command(storyboard: str | Path, missing: list[str] | None = None) -> str:
+    name = Path(storyboard).name
+    cmd = f"opsis keyframes {name} --backend wangp-cli"
+    if missing:
+        tokens = ",".join(sid.rsplit("-", 1)[-1] for sid in missing)
+        cmd += f" --shots {tokens}"
+    return cmd
+
+
+def note_missing_keyframe_fallback(shot: dict[str, Any], quality: str | None = None) -> None:
+    """Record a missing start image on the shot so the manifest can show it."""
+    from opsis.backends import i2v_t2v_fallback, wangp_model_type_for
+
+    notes = shot.get("_attachment_notes")
+    if not isinstance(notes, dict):
+        notes = {}
+        shot["_attachment_notes"] = notes
+    if notes.get("image_start") or (shot.get("_attachments") or {}).get("image_start"):
+        return
+    story_dir = (shot.get("_opsis") or {}).get("storyboard_dir")
+    if story_dir:
+        from opsis.backends import attach_shot_media
+
+        attach_shot_media(shot, {"_storyboard_dir": story_dir}, Path(story_dir))
+        notes = shot.get("_attachment_notes") or notes
+        if notes.get("image_start"):
+            return
+    if shot.get("_continuation"):
+        return
+    if not shot_needs_keyframe(shot) and not shot.get("_chained_scene"):
+        return
+    try:
+        model_type = wangp_model_type_for(shot, quality)
+    except Exception:  # noqa: BLE001
+        model_type = str(shot.get("model") or "i2v")
+    fallback = i2v_t2v_fallback(model_type, None) or model_type
+    notes["model_fallback"] = {
+        "from": model_type,
+        "to": fallback,
+        "reason": "no image_start",
+    }
+
+
+def missing_keyframe_error(storyboard: str | Path, missing: list[str]) -> dict[str, Any]:
+    command = keyframes_command(storyboard, missing)
+    listed = ", ".join(missing)
+    return {
+        "ok": False,
+        "error": (
+            f"i2v shots are missing keyframes: {listed}. "
+            f"Generate them first: {command}. "
+            "Pass --allow-t2v-fallback only if you intend to render without identity anchors."
+        ),
+        "missing_keyframes": list(missing),
+        "next_actions": [command, "Or rerun with --allow-t2v-fallback to render without keyframes."],
+        "human_command": command,
+        "next_command": command,
+    }
+
+
 def generate_keyframes(
     storyboard_path: str | Path,
     out_dir: str | Path | None = None,
