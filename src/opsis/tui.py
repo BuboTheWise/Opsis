@@ -12,6 +12,7 @@ from textual.screen import ModalScreen
 from textual.widgets import DataTable, Footer, ProgressBar, RichLog, Static
 
 from opsis.progress import format_duration, format_eta
+from opsis.qa import format_qa_stats
 from opsis.ui_controller import Controller
 from opsis.ui_gpu import format_gpu_vitals, read_gpu_vitals
 from opsis.ui_progress import (
@@ -123,8 +124,16 @@ class OpsisApp(App[None]):
     #ui-items { width: 3fr; }
     #ui-side { width: 2fr; }
     #ui-log { height: 1fr; }
-    #ui-inspect-pane { height: 8; }
-    HelpModal { align: center middle; }
+    #ui-inspect-pane { height: auto; max-height: 14; }
+    InspectModal, HelpModal { align: center middle; }
+    #ui-inspect {
+        width: 72;
+        max-width: 90%;
+        height: auto;
+        padding: 1 2;
+        background: $surface;
+        border: solid $accent;
+    }
     #ui-help {
         width: 72;
         max-width: 90%;
@@ -166,6 +175,7 @@ class OpsisApp(App[None]):
         self._last_log_len = 0
         self._prev_handlers: dict[int, Any] = {}
         self._status_message: str | None = None
+        self._item_columns: list[Any] = []
 
     def compose(self) -> ComposeResult:
         yield Static("", id="ui-header")
@@ -186,13 +196,15 @@ class OpsisApp(App[None]):
 
     def on_mount(self) -> None:
         table = self.query_one("#ui-items", DataTable)
-        table.add_column("ID", width=10)
-        table.add_column("Section", width=7)
-        table.add_column("Status", width=8)
-        table.add_column("Clip E/M", width=17)
-        table.add_column("Render", width=9)
-        table.add_column("Try/Seed", width=12)
-        table.add_column("QA")
+        self._item_columns = [
+            table.add_column("ID", width=10),
+            table.add_column("Section", width=7),
+            table.add_column("Status", width=8),
+            table.add_column("Clip E/M", width=17),
+            table.add_column("Render", width=9),
+            table.add_column("Try/Seed", width=12),
+            table.add_column("QA"),
+        ]
         self._install_signals()
         self.refresh_view()
         self.set_interval(0.25, self._tick)
@@ -297,32 +309,7 @@ class OpsisApp(App[None]):
         self.query_one("#ui-alert", Static).update(" | ".join(alerts))
         self.query_one("#ui-inner", Static).update("Live: " + format_inner_progress(self.inner))
 
-        table = self.query_one("#ui-items", DataTable)
-        selected = self.highlight_id
-        table.clear()
-        for item in state.get("items") or []:
-            item_id = str(item["id"])
-            shown = f"*{item_id}" if item_id in self.marked else item_id
-            clip = format_clip_cell(item.get("duration_s"), item.get("measured_duration_s"))
-            render = format_render_cell(item, run)
-            attempt = "-" if item.get("attempt") is None else str(item.get("attempt"))
-            seed = "-" if item.get("seed") is None else str(item.get("seed"))
-            qa = _plain(item.get("error") or "")
-            table.add_row(
-                shown,
-                _plain(item.get("section")),
-                _plain(item.get("status")),
-                clip,
-                render,
-                f"{attempt} / {seed}",
-                qa,
-                key=item_id,
-            )
-        if selected:
-            try:
-                table.move_cursor(row=table.get_row_index(selected))
-            except Exception:  # noqa: BLE001
-                pass
+        self._sync_item_table(state, run)
         total = counts["total"] or 1
         done = counts["passed"] + counts["failed"] + counts["skipped"]
         self.query_one("#ui-progress", ProgressBar).update(progress=int(done / total * 100))
@@ -333,6 +320,67 @@ class OpsisApp(App[None]):
         )
         self._update_inspector()
         self._refresh_status()
+
+    def _item_row_values(self, item: dict[str, Any], run: dict[str, Any]) -> tuple[str, ...]:
+        item_id = str(item["id"])
+        shown = f"*{item_id}" if item_id in self.marked else item_id
+        clip = format_clip_cell(item.get("duration_s"), item.get("measured_duration_s"))
+        render = format_render_cell(item, run)
+        attempt = "-" if item.get("attempt") is None else str(item.get("attempt"))
+        seed = "-" if item.get("seed") is None else str(item.get("seed"))
+        qa = _plain(item.get("error") or "")
+        return (
+            shown,
+            _plain(item.get("section")),
+            _plain(item.get("status")),
+            clip,
+            render,
+            f"{attempt} / {seed}",
+            qa,
+        )
+
+    def _sync_item_table(self, state: dict[str, Any], run: dict[str, Any]) -> None:
+        table = self.query_one("#ui-items", DataTable)
+        items = list(state.get("items") or [])
+        wanted = [str(item["id"]) for item in items]
+        existing = [str(row.key.value) for row in table.ordered_rows]
+        if existing != wanted:
+            scroll_x = table.scroll_x
+            scroll_y = table.scroll_y
+            cursor_row = table.cursor_row
+            selected = self.highlight_id
+            table.clear()
+            for item in items:
+                table.add_row(*self._item_row_values(item, run), key=str(item["id"]))
+            restore_row = None
+            if selected:
+                try:
+                    restore_row = table.get_row_index(selected)
+                except Exception:  # noqa: BLE001
+                    restore_row = None
+            if restore_row is None and cursor_row is not None and 0 <= cursor_row < table.row_count:
+                restore_row = cursor_row
+            if restore_row is not None:
+                table.move_cursor(row=restore_row, scroll=False)
+            table.scroll_to(x=scroll_x, y=scroll_y, animate=False)
+            return
+        columns = self._item_columns or list(table.columns.keys())
+        for item in items:
+            key = str(item["id"])
+            values = self._item_row_values(item, run)
+            for column, value in zip(columns, values):
+                current = table.get_cell(key, column)
+                if str(current) != str(value):
+                    table.update_cell(key, column, value)
+
+    def _qa_detail_text(self, item: dict[str, Any] | None) -> str:
+        if not item:
+            return "none"
+        error = item.get("error") or "none"
+        stats_text = format_qa_stats(item.get("qa_stats") if isinstance(item.get("qa_stats"), dict) else None)
+        if stats_text:
+            return f"{error}\n{stats_text}"
+        return str(error)
 
     def _set_status(self, text: str | None) -> None:
         self._status_message = text
@@ -370,7 +418,7 @@ class OpsisApp(App[None]):
             f"{item.get('id')}  {item.get('status')}  attempt {item.get('attempt') or '-'}\n"
             f"Clip: {format_clip_cell(item.get('duration_s'), item.get('measured_duration_s'))}  "
             f"Render: {format_render_cell(item, run)}\n"
-            f"QA: {item.get('error') or 'none'}\n"
+            f"QA: {self._qa_detail_text(item)}\n"
             f"artifact: {_home_prefix(item.get('artifact'))}\n"
             f"manifest: {_home_prefix(artifacts.get('manifest'))}"
         )
@@ -424,6 +472,7 @@ class OpsisApp(App[None]):
             f"clip: {format_clip_cell(item.get('duration_s'), item.get('measured_duration_s'))}",
             f"render: {format_render_cell(item, run)}",
             f"error: {item.get('error') or 'none'}",
+            *(self._qa_detail_text(item).splitlines()[1:] if item.get("qa_stats") else []),
             f"artifact: {_home_prefix(item.get('artifact'))}",
             f"manifest: {_home_prefix(artifacts.get('manifest'))}",
             f"contact sheet: {_home_prefix(artifacts.get('contact_sheet'))}",

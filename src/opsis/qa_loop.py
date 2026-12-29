@@ -17,7 +17,7 @@ from opsis.hardware import HardwareError, apply_device_env, resolve_selection
 from opsis.vram import unload_ollama_models
 from opsis.provenance import build_manifest, redact_text, safe_relpath, sha256_file, write_manifest
 from opsis.progress import batch_progress
-from opsis.qa import evaluate_shot, format_qa_failures
+from opsis.qa import collect_qa_stats, evaluate_shot, format_qa_failures
 from opsis.provenance import utc_now
 from opsis.schema import load_json, validate_storyboard
 from opsis.vram import vram_handoff
@@ -563,6 +563,7 @@ def produce(
                     "failure_details": list(qa.get("failure_details") or qa.get("failure_codes") or []),
                     "qa_probe": dict(qa.get("probe") or {}),
                     "qa_expected": dict(qa.get("expected") or {}),
+                    "qa_stats": collect_qa_stats(qa, shot),
                     "hints": list(qa.get("hints") or []),
                     "motion_prompt": shot.get("motion_prompt"),
                     "guidance_scale": shot.get("guidance_scale"),

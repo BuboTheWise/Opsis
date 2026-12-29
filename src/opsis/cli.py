@@ -14,8 +14,8 @@ from opsis.assemble import assemble_video
 from opsis.provenance import safe_relpath
 from opsis.doctor import format_doctor, run_doctor
 from opsis.hardware import HardwareError, format_profiles, profiles_report
-from opsis.qa import evaluate_shot
-from opsis.qa_loop import ShotSelectionError, produce
+from opsis.qa import collect_qa_stats, evaluate_shot, format_qa_stats
+from opsis.qa_loop import ShotSelectionError, produce, resolve_shot_id
 from opsis.schema import SchemaError, load_json, validate_job, validate_storyboard
 from opsis.personas import PersonaError, import_persona, list_personas, public_persona, pull_persona, resolve_persona
 from opsis.storyboard import build_storyboard
@@ -153,6 +153,119 @@ def cmd_qa(args: argparse.Namespace) -> int:
     )
     _print(report, args.json)
     return 0 if report.get("ok") else 1
+
+
+def _qa_stats_expectations(
+    shot: dict[str, Any],
+    board: dict[str, Any],
+    manifest: dict[str, Any] | None,
+) -> dict[str, Any]:
+    backend = str((manifest or {}).get("backend") or "")
+    quality = (manifest or {}).get("quality")
+    if backend == "wangp-cli":
+        from opsis.backends import wangp_qa_expectations
+
+        return wangp_qa_expectations(shot, board, quality if isinstance(quality, str) else None)
+    return {
+        "expected_duration_s": float(shot["duration_s"]),
+        "expected_width": int(board["width"]),
+        "expected_height": int(board["height"]),
+        "expected_fps": float(board["fps"]),
+    }
+
+
+def _qa_stats_clip(sid: str, out_dir: Path, manifest: dict[str, Any] | None) -> Path | None:
+    selected = ((manifest or {}).get("selected_clips") or {}).get(sid)
+    if isinstance(selected, dict) and selected.get("output"):
+        found = _resolve_manifest_output(str(selected["output"]), out_dir, out_dir)
+        if found is not None:
+            return found
+    if manifest:
+        latest = None
+        for attempt in manifest.get("attempts") or []:
+            if isinstance(attempt, dict) and str(attempt.get("shot_id")) == sid:
+                if latest is None or int(attempt.get("attempt") or 0) >= int(latest.get("attempt") or 0):
+                    latest = attempt
+        if latest and latest.get("output"):
+            found = _resolve_manifest_output(str(latest["output"]), out_dir, out_dir)
+            if found is not None:
+                return found
+    return _latest_attempt_clip(sid, out_dir)
+
+
+def cmd_qa_stats(args: argparse.Namespace) -> int:
+    try:
+        board = validate_storyboard(load_json(args.storyboard))
+    except (SchemaError, OSError, ValueError, json.JSONDecodeError) as exc:
+        payload = {"ok": False, "error": str(exc), "next_actions": ["Pass a valid shots.json storyboard."]}
+        _print(payload, True if args.json else False)
+        return 2
+    storyboard = Path(args.storyboard).expanduser().resolve()
+    out_dir = Path(args.out_dir).expanduser().resolve() if args.out_dir else (storyboard.parent / "renders")
+    from opsis.contact_sheet import read_manifest
+
+    manifest = read_manifest(out_dir / "manifest.json") or None
+    shots = list(board["shots"])
+    if args.shot:
+        resolved = resolve_shot_id(str(args.shot), shots)
+        if resolved is None:
+            payload = {
+                "ok": False,
+                "error": f"unknown shot id: {args.shot}",
+                "next_actions": ["Pass --shot with a known shot id, for example shot-001 or 001."],
+            }
+            _print(payload, True if args.json else False)
+            return 2
+        shots = [shot for shot in shots if str(shot["id"]) == resolved]
+    results: list[dict[str, Any]] = []
+    failed = False
+    lines: list[str] = []
+    for shot in shots:
+        sid = str(shot["id"])
+        clip = _qa_stats_clip(sid, out_dir, manifest)
+        if clip is None:
+            failed = True
+            entry = {
+                "id": sid,
+                "ok": False,
+                "clip": None,
+                "failure_codes": ["INVALID_VIDEO"],
+                "qa_stats": {},
+                "text": f"{sid}  missing clip",
+            }
+            results.append(entry)
+            lines.append(entry["text"])
+            continue
+        report = evaluate_shot(clip, shot=shot, **_qa_stats_expectations(shot, board, manifest))
+        stats = collect_qa_stats(report, shot)
+        ok = bool(report.get("ok"))
+        if not ok:
+            failed = True
+        codes = list(report.get("failure_details") or report.get("failure_codes") or [])
+        status = "passed" if ok else (", ".join(str(c) for c in codes) or "failed")
+        stats_text = format_qa_stats(stats)
+        text = f"{sid}  {status}"
+        if stats_text:
+            text += "\n" + stats_text
+        entry = {
+            "id": sid,
+            "ok": ok,
+            "clip": clip.name,
+            "failure_codes": list(report.get("failure_codes") or []),
+            "failure_details": codes,
+            "qa_stats": stats,
+            "text": text,
+        }
+        results.append(entry)
+        lines.append(text)
+    payload = {
+        "ok": not failed,
+        "out_dir": out_dir.name,
+        "shots": results,
+        "text": "\n\n".join(lines) if lines else "no shots",
+    }
+    _print(payload, args.json)
+    return 0 if not failed else 1
 
 
 def _resolve_produce_inputs(args: argparse.Namespace) -> tuple[Path, str, int, Path | None]:
@@ -812,6 +925,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fps", type=float)
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_qa)
+
+    p = sub.add_parser("qa-stats", help="Recompute QA stats for existing clips without rendering")
+    p.add_argument("storyboard", help="shots.json storyboard")
+    p.add_argument("--out-dir", default=None, help="Renders directory (default: <storyboard-dir>/renders)")
+    p.add_argument("--shot", default=None, help="Only this shot id, for example shot-001 or 001")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_qa_stats)
 
     p = sub.add_parser("produce", help="Render shots, QA them, retry failures, and assemble")
     p.add_argument("input", help="shots.json or an opsis-job/1 file")

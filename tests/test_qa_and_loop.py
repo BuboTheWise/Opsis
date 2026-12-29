@@ -79,6 +79,15 @@ def test_produce_retries_failed_shot_and_succeeds(tmp_path: Path) -> None:
     assert "BLACK_FRAMES" in attempts[0]["failure_codes"]
     assert attempts[1]["status"] == "passed"
     assert attempts[1]["seed"] != attempts[0]["seed"]
+    stats = attempts[0].get("qa_stats") or {}
+    assert stats.get("black_ratio") is not None
+    assert stats.get("motion") is not None
+    assert stats.get("frozen_threshold") == 0.8
+    assert stats.get("frame_count")
+    assert stats.get("duration_s") is not None
+    assert stats.get("fps") is not None
+    assert stats.get("width")
+    assert stats.get("height")
     validate_manifest(manifest)
     assert (out / "final.mp4").exists()
     assert (out / "manifest.json").exists()
@@ -101,3 +110,6 @@ def test_produce_all_fail_exits_3_and_does_not_ship(tmp_path: Path) -> None:
     assert not (out / "final.mp4").exists()
     saved = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert saved["attempts"]
+    frozen_stats = saved["attempts"][0].get("qa_stats") or {}
+    assert frozen_stats.get("motion") is not None
+    assert frozen_stats.get("motion") <= frozen_stats.get("frozen_threshold")

@@ -16,7 +16,7 @@ from queue import Empty, Queue
 from typing import Any
 
 from opsis.schema import load_json, validate_job
-from opsis.ui_manifest import load_state
+from opsis.ui_manifest import load_state, merge_checkpoint_qa
 from opsis.ui_state import EventReader, apply_event
 
 JOB_NAME = ".tui-job.json"
@@ -440,6 +440,10 @@ class Controller:
         if self.reader is not None:
             for event in self.reader.poll():
                 apply_event(self.state, event)
+        try:
+            merge_checkpoint_qa(self.state, self.config["out_dir"])
+        except Exception:  # noqa: BLE001 - a partial checkpoint must not break the dashboard
+            pass
         if self.state.get("run"):
             started = self.job.get("started_at") if self.job else None
             if started:
