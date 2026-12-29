@@ -34,7 +34,15 @@ Baseline arm: `opsis keyframes` with `--no-prop-qa`. New arm: declared props and
 .venv/bin/opsis tui shots.json --backend wangp-cli
 ```
 
-Press `2`, then `s`, to generate keyframes. Press `p` to show `keyframes/prop-review.png`. Review that sheet for missing props and impossible grips. The runner does not score the human review.
+Mark the three prop shots with `Space`, then press `P`. The pilot uses seeds `11,22,33`, runs detached, and resumes from `prop-pilot/checkpoint.json`. Press `q` to detach without stopping it. Reopen the TUI to reattach. When the job finishes, the status line shows the verdict table and the path of `prop-pilot/prop-pilot-report.json`.
+
+Press `p` to show `keyframes/prop-review.png`. Review that sheet for missing props and impossible grips. The runner does not score the human review.
+
+The agent and CLI path remains:
+
+```fish
+.venv/bin/python scripts/prop_pilot.py shots.json --shots 001,002,003 --seeds 11,22,33 --out-dir prop-pilot --backend wangp-cli
+```
 
 ## Pass criteria
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,7 @@ Keys
   b          Toggle best-effort
   c          Rebuild the contact sheet
   p          Show the prop review sheet path
+  P          Run the prop pilot on three marked shots
   l          Show or hide the raw log
   f          Refresh from disk
   1-4        Switch steps
@@ -194,6 +196,7 @@ class OpsisApp(App[None]):
         Binding("b", "toggle_best", "Best-effort"),
         Binding("c", "contact", "Contact"),
         Binding("p", "prop_review", "Prop review"),
+        Binding("P", "prop_pilot", "Prop pilot"),
         Binding("x", "stop_job", "Stop"),
         Binding("l", "toggle_log", "Log"),
         Binding("?", "help", "Help"),
@@ -354,6 +357,7 @@ class OpsisApp(App[None]):
             alert_widget.set_class(False, "assemble-fail")
         self.query_one("#ui-inner", Static).update("Live: " + format_inner_progress(self.inner))
 
+        self._show_prop_pilot_report()
         self._sync_item_table(state, run)
         total = counts["total"] or 1
         done = counts["passed"] + counts["failed"] + counts["skipped"]
@@ -610,6 +614,31 @@ class OpsisApp(App[None]):
 
     def action_contact(self) -> None:
         self._launch("contact-sheet")
+
+    def _show_prop_pilot_report(self) -> None:
+        if self.controller.running or self._status_message:
+            return
+        project = Path(str((self.controller.state.get("project") or {}).get("input") or "."))
+        report_path = project.resolve().parent / "prop-pilot" / "prop-pilot-report.json"
+        if not report_path.is_file():
+            return
+        try:
+            from opsis.prop_pilot import format_verdict_table
+
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        report["report_path"] = str(report_path)
+        self._status_message = format_verdict_table(report)
+
+    def action_prop_pilot(self) -> None:
+        ids = list(self.marked)
+        if len(ids) != 3:
+            self._set_status("Mark exactly three prop shots, then press P.")
+            return
+        self.controller.config["prop_pilot_shots"] = ids
+        self.controller.config["prop_pilot_seeds"] = "11,22,33"
+        self._launch("prop-pilot", ids)
 
     def action_prop_review(self) -> None:
         review = ((self.controller.state.get("artifacts") or {}).get("prop_review"))

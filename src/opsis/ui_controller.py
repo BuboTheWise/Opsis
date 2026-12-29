@@ -152,6 +152,21 @@ def build_command(
     def add_events(cmd: list[str], event_step: str) -> None:
         cmd.extend(["--progress-jsonl", str(_events_path(config, event_step))])
 
+    if action == "prop-pilot":
+        ids = [str(x) for x in (item_ids or config.get("prop_pilot_shots") or [])]
+        if len(ids) != 3:
+            raise ValueError("Mark exactly three prop shots, then start the prop pilot.")
+        seeds = str(config.get("prop_pilot_seeds") or "11,22,33")
+        key_backend = "mock" if backend == "mock" else "wangp-cli"
+        argv.extend([
+            "prop-pilot", str(Path(config["input"]).resolve()),
+            "--shots", ",".join(ids),
+            "--seeds", seeds,
+            "--out-dir", str(project / "prop-pilot"),
+            "--backend", key_backend,
+        ])
+        return argv
+
     if action == "contact-sheet":
         directory = project / "keyframes" if step == "keyframes" else out_dir
         if not directory.is_dir():

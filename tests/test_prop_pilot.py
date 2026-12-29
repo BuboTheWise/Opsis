@@ -69,3 +69,20 @@ def test_pilot_runner_does_not_invent_a_pass(tmp_path: Path) -> None:
     assert report["incomplete"]
     assert proc.returncode != 0
     assert len(report["rows"]) == 18
+    checkpoint = json.loads((tmp_path / "pilot" / "checkpoint.json").read_text(encoding="utf-8"))
+    assert checkpoint["attempts"]
+    again = subprocess.run(
+        [
+            sys.executable, str(script), str(story / "shots.json"),
+            "--shots", "001,002,003",
+            "--seeds", "11,22,33",
+            "--out-dir", str(tmp_path / "pilot"),
+            "--backend", "mock",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    resumed = json.loads((tmp_path / "pilot" / "prop-pilot-report.json").read_text(encoding="utf-8"))
+    assert resumed["verdict"] == "incomplete"
+    assert again.returncode != 0
