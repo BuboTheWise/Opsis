@@ -21,6 +21,36 @@ Shot windows target 6.5 seconds and stay between 5 and 8 seconds when the song i
 
 A lyric line marked `[close-up]` sets `lip_sync` and selects `wan2.2-s2v-14b`. `--lip-sync-vocals` marks every shot that overlaps a lyric.
 
+### Props bible (opsis-props/2)
+
+A props bible is a JSON object with `"schema": "opsis-props/2"` and a `props` object keyed by prop id. Each id matches `^[a-z0-9][a-z0-9-]*$`. Each prop requires `name`, `tier` (`hero`, `supporting`, or `background`), and a non-empty `canonical_refs` list. A reference is `{"path": "...", "angle": "..."}`; a bare path string is accepted. Optional `states` may set `prompt`, `grip`, `ref_key`, and `negative_prompt`. `ref_key` must match a reference `angle` or `path`. Optional `scale_anchor` is `{"ref": "adult_hand_width", "ratio": <positive number>}`. Optional `detect_labels` is a list of strings. Unknown keys are ignored. A legacy bible without that schema still loads, with a warning to convert it to `opsis-props/2`.
+
+```json
+{
+  "schema": "opsis-props/2",
+  "props": {
+    "fixed-blade-knife": {
+      "name": "fixed-blade knife",
+      "tier": "hero",
+      "canonical_refs": [
+        {"path": "props/references/knife-side.png", "angle": "side"},
+        {"path": "props/references/knife-worn.png", "angle": "worn"}
+      ],
+      "states": {
+        "held": {"prompt": "a single fixed-blade knife held in the right hand", "grip": "grips the knife by the handle", "ref_key": "side"},
+        "worn": {"prompt": "a single sheathed knife worn horizontally on the belt", "ref_key": "worn"}
+      }
+    },
+    "lantern": {
+      "name": "lantern",
+      "tier": "supporting",
+      "canonical_refs": ["props/references/lantern.png"],
+      "states": {"resting": {"prompt": "a lantern resting on the table"}}
+    }
+  }
+}
+```
+
 ### opsis-job/1
 
 - `schema`: `opsis-job/1`
