@@ -24,6 +24,7 @@ Do not assume where Opsis, Melos, WanGP, or a project live. Step 1 is always pat
    - Fix selected shots in place: `opsis produce shots.json --out-dir runs/draft --rerender 017,041 --json`.
    - Full production cut: `opsis produce shots.json --out-dir runs/final --backend wangp-cli --audio track.mp3 --quality final --json`. Keyframes are picked up automatically.
    - Interrupted or failed run: `opsis produce shots.json --out-dir runs/final --resume --json`. This renders only missing or failed shots.
+- Chained scenes: before the first full run, `opsis produce shots.json --backend wangp-cli --quality draft --pilot`. It renders the first chained scene, prints QA, wall time, and a projected full-run time, then asks before continuing. `--yes` skips the prompt. Draft chained windows stay on the draft model (`wan2.2-ti2v-5b` unless a shot names another `draft_model`). A continuation that fails `BLACK_FRAMES` or `INVALID_VIDEO` retries as last-frame image-to-video on that same model.
 
 Every later command uses the paths from `opsis where --json`. Answer progress questions with `opsis status --json`. Show the user the `contact-sheet.jpg` after draft, keyframes, and the final cut. Use `opsis clean --dry-run` before deleting leftover failed attempts.
 

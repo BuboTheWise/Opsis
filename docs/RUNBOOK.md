@@ -65,10 +65,11 @@ Storyboard shots are about 7 seconds and each starts from its own keyframe. To k
 2. Dry-run the merge: `opsis scene merge shots.json --shots 012,013 --dry-run`
 3. Write the merge: `opsis scene merge shots.json --shots 012,013`
 4. Confirm: `opsis scene list shots.json`
-5. Render only that scene at draft: `opsis produce shots.json --backend wangp-cli --quality draft --shots 012 --out-dir renders-scene-pilot --no-audio`
-6. Inspect `renders-scene-pilot/shots/shot-012-a1.mp4` and the seam/drift warnings in `manifest.json`.
+5. Pilot the first chained scene at draft: `opsis produce shots.json --backend wangp-cli --quality draft --pilot --out-dir renders-scene-pilot --no-audio`
+6. Read the printed QA, wall time, and projected full-run time. Continue only after that pilot looks right. `--yes` continues without the prompt.
+7. Inspect `renders-scene-pilot/shots/shot-012-a1.mp4` and the seam/drift warnings in `manifest.json`.
 
-`--shots 012` expands to the whole chained scene. If the run stops mid-scene, `opsis produce shots.json --out-dir renders-scene-pilot --resume` continues at the next unfinished segment and does not overwrite a finished segment.
+`--shots 012` expands to the whole chained scene. `--pilot` renders the first chained scene only. If the run stops mid-scene, `opsis produce shots.json --out-dir renders-scene-pilot --resume` continues at the next unfinished segment, retries failed segments, and does not reuse a failed continuation clip. Passed non-chained shots stay reused.
 
 ## Step 2 — Choose quality and produce video
 

@@ -298,7 +298,18 @@ def load_state(
         if scene and scene.get("chained") and not view_keyframes:
             rec = scene_records.get(sid) if isinstance(scene_records, dict) else None
             segs = (rec or {}).get("segments") if isinstance(rec, dict) else None
-            total = int((rec or {}).get("segment_count") or len(scene["shot_ids"]))
+            planned = 0
+            try:
+                from opsis.scenes import plan_scene_segments
+
+                planned_backend = _backend(backend, render_manifest, job)
+                planned_quality = (render_manifest or {}).get("quality") or "draft"
+                planned = len(plan_scene_segments(
+                    scene, quality=str(planned_quality), backend=planned_backend, board=board,
+                ))
+            except Exception:  # noqa: BLE001
+                planned = 0
+            total = int((rec or {}).get("segment_count") or planned or len(scene["shot_ids"]))
             done = 0
             if isinstance(segs, list):
                 done = sum(1 for s in segs if isinstance(s, dict) and s.get("status") == "passed")

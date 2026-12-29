@@ -91,6 +91,27 @@ class HelpModal(ModalScreen[None]):
         self.dismiss(None)
 
 
+class PilotModal(ModalScreen[bool]):
+    BINDINGS = [
+        Binding("y", "yes", "Pilot first"),
+        Binding("n", "no", "Full run"),
+        Binding("escape", "no", "Full run"),
+    ]
+
+    def compose(self) -> ComposeResult:
+        yield Static(
+            "This storyboard has chained scenes. Render a pilot of the first chained scene first? "
+            "Press y to pilot, n to start the full run.",
+            id="ui-pilot",
+        )
+
+    def action_yes(self) -> None:
+        self.dismiss(True)
+
+    def action_no(self) -> None:
+        self.dismiss(False)
+
+
 class ConfirmModal(ModalScreen[bool]):
     BINDINGS = [
         Binding("y", "yes", "Stop"),
@@ -537,7 +558,32 @@ class OpsisApp(App[None]):
         self.refresh_view()
 
     def action_start_step(self) -> None:
+        if self._needs_pilot_prompt():
+            def _done(confirm: bool | None) -> None:
+                if confirm:
+                    self._launch("pilot")
+                else:
+                    self._launch("start")
+
+            self.push_screen(PilotModal(), _done)
+            return
         self._launch("start")
+
+    def _needs_pilot_prompt(self) -> bool:
+        step = str(self.controller.state.get("active_step") or "")
+        if step != "produce":
+            return False
+        out_dir = Path(self.controller.config["out_dir"])
+        if (out_dir / "manifest.json").is_file():
+            return False
+        try:
+            from opsis.schema import load_json, validate_storyboard
+            from opsis.scenes import group_scenes
+
+            board = validate_storyboard(load_json(self.controller.config["input"]))
+            return any(scene.get("chained") for scene in group_scenes(board))
+        except Exception:  # noqa: BLE001
+            return False
 
     def action_reroll(self) -> None:
         ids = list(self.marked)

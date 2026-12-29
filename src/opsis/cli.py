@@ -508,6 +508,7 @@ def cmd_produce(args: argparse.Namespace) -> int:
                 shard=args.shard,
                 capable_only=args.capable_only,
                 allow_5b_fallback=args.allow_5b_fallback,
+                pilot=bool(getattr(args, "pilot", False)),
             )
     except HardwareError as exc:
         payload = {"ok": False, "error": str(exc), "next_actions": ["Run opsis profiles and pass a detected --gpu index."]}
@@ -525,6 +526,65 @@ def cmd_produce(args: argparse.Namespace) -> int:
         payload = {"ok": False, "error": str(exc), "next_actions": ["Validate the storyboard or job JSON and rerun opsis produce."]}
         _print(payload, args.json)
         return 2
+    if getattr(args, "pilot", False):
+        from opsis.qa_loop import format_pilot_report
+
+        report = manifest.get("pilot") if isinstance(manifest.get("pilot"), dict) else {}
+        print(format_pilot_report(report), file=sys.stderr)
+        if code == 0 and not args.yes:
+            proceed = False
+            if sys.stdin.isatty() and sys.stdout.isatty() and not args.json:
+                answer = input("Continue the full storyboard now? [y/N] ").strip().lower()
+                proceed = answer in {"y", "yes"}
+            if not proceed:
+                manifest = dict(manifest)
+                manifest["pilot_confirmed"] = False
+                manifest.setdefault("next_actions", [])
+                if "Re-run with --resume after reviewing the pilot." not in manifest["next_actions"]:
+                    manifest["next_actions"] = list(manifest.get("next_actions") or []) + [
+                        "Re-run with --resume after reviewing the pilot."
+                    ]
+                _print(manifest, args.json)
+                return code
+            manifest, code = produce(
+                storyboard,
+                resolved_out_dir,
+                backend_name=backend,
+                max_attempts=max_attempts,
+                allow_best_effort=args.allow_best_effort,
+                audio=audio,
+                no_audio=bool(getattr(args, "no_audio", False)),
+                unload_ollama=not args.no_unload_ollama,
+                ollama_url=args.ollama_url,
+                restore_ollama=not args.no_restore_ollama,
+                profile=args.profile,
+                gpu=args.gpu,
+                persona=args.persona,
+                look=args.look,
+                burn_lyrics=args.burn_lyrics,
+                quality=args.quality,
+                resume=True,
+            )
+        elif code == 0 and args.yes:
+            manifest, code = produce(
+                storyboard,
+                resolved_out_dir,
+                backend_name=backend,
+                max_attempts=max_attempts,
+                allow_best_effort=args.allow_best_effort,
+                audio=audio,
+                no_audio=bool(getattr(args, "no_audio", False)),
+                unload_ollama=not args.no_unload_ollama,
+                ollama_url=args.ollama_url,
+                restore_ollama=not args.no_restore_ollama,
+                profile=args.profile,
+                gpu=args.gpu,
+                persona=args.persona,
+                look=args.look,
+                burn_lyrics=args.burn_lyrics,
+                quality=args.quality,
+                resume=True,
+            )
     _print(manifest, args.json)
     if manifest.get("partial"):
         if args.shard:
@@ -1206,6 +1266,16 @@ def build_parser() -> argparse.ArgumentParser:
             "fast: 832x480, 20 steps, 16 fps. final (default): storyboard resolution, 25 steps, 16 fps. "
             "--resume and --rerender reuse the previous run's quality unless this is set."
         ),
+    )
+    p.add_argument(
+        "--pilot",
+        action="store_true",
+        help="Render only the first chained scene, print QA, wall time, and a projected full-run time",
+    )
+    p.add_argument(
+        "--yes",
+        action="store_true",
+        help="After a successful --pilot, continue the rest of the storyboard without prompting",
     )
     p.add_argument("--json", action="store_true")
     p.add_argument("--progress-jsonl", default=None, help="Write ui-event/1 NDJSON progress to this file")

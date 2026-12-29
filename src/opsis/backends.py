@@ -89,6 +89,13 @@ class MockVideoBackend(VideoBackend):
                 until = shot.get("mock_fail_segment_until_attempt")
                 if until is None or attempt <= int(until):
                     mode = str(shot.get("mock_fail_mode") or "black")
+        cont = shot.get("_continuation") if isinstance(shot.get("_continuation"), dict) else None
+        if (
+            shot.get("mock_fail_video_continuation")
+            and isinstance(cont, dict)
+            and str(cont.get("mode") or "") == "video"
+        ):
+            mode = str(shot.get("mock_fail_mode") or "black")
 
         if mode == "missing":
             if out_path.exists():
@@ -117,7 +124,13 @@ class MockVideoBackend(VideoBackend):
 
 QUALITY_PRESETS: dict[str, dict[str, Any]] = {
     # resolution None means the storyboard resolution.
-    "draft": {"resolution": "832x480", "num_inference_steps": 12, "max_frames": 81},
+    # draft uses the compact 5B hybrid unless a shot names another draft_model.
+    "draft": {
+        "resolution": "832x480",
+        "num_inference_steps": 12,
+        "max_frames": 81,
+        "model": "wan2.2-ti2v-5b",
+    },
     "fast": {"resolution": "832x480", "num_inference_steps": 20, "max_frames": 129},
     "final": {"resolution": None, "num_inference_steps": 25, "max_frames": 129},
 }
@@ -152,6 +165,8 @@ def wangp_frame_plan(shot: dict[str, Any], board: dict[str, Any], quality: str |
     at 16 fps and clamped to [17, 129] (and to the quality cap) so a 5-8 s shot
     stays inside one sliding window.
     """
+    shot = dict(shot)
+    shot["model"] = shot_model_for_quality(shot, quality)
     preset = QUALITY_PRESETS[normalize_quality(quality)]
     duration = float(shot.get("duration_s") or 5.0)
     if str(shot.get("model") or "") == "wan2.2-s2v-14b":
@@ -220,9 +235,47 @@ I2V_ONLY_T2V_FALLBACK = {
 }
 
 
-def wangp_model_type_for(shot: dict[str, Any]) -> str:
-    model = shot.get("model") or "wan2.2-i2v-a14b"
+# WanGP image_prompt_types_allowed at the pinned commit:
+# ti2v_2_2 TSVL (V continuation, no end image), i2v_2_2 SEVL, t2v_2_2 TVL.
+VIDEO_CONTINUATION_MODEL_TYPES = frozenset({"ti2v_2_2", "i2v_2_2", "t2v_2_2"})
+END_IMAGE_MODEL_TYPES = frozenset({"i2v_2_2"})
+
+
+def is_lipsync_shot(shot: dict[str, Any]) -> bool:
+    return shot.get("mode") == "s2v" or bool(shot.get("lip_sync"))
+
+
+def shot_model_for_quality(shot: dict[str, Any], quality: str | None = None) -> str:
+    """Model id for this shot at the given quality.
+
+    Draft never silently escalates to 14B: a shot draft_model wins, otherwise
+    the draft preset model (Wan 2.2 TI2V-5B) is used. Lip-sync shots keep
+    their speech model so InfiniteTalk still runs at draft.
+    """
+    quality = normalize_quality(quality)
+    if is_lipsync_shot(shot):
+        return str(shot.get("model") or "wan2.2-s2v-14b")
+    if quality == "draft":
+        draft = shot.get("draft_model")
+        if isinstance(draft, str) and draft.strip():
+            return draft.strip()
+        preset = QUALITY_PRESETS["draft"].get("model")
+        if isinstance(preset, str) and preset.strip():
+            return preset.strip()
+    return str(shot.get("model") or "wan2.2-i2v-a14b")
+
+
+def wangp_model_type_for(shot: dict[str, Any], quality: str | None = None) -> str:
+    model = shot_model_for_quality(shot, quality)
     return WANGP_MODEL_TYPES.get(str(model), "i2v_2_2")
+
+
+def model_supports_video_continuation(model_type: str) -> bool:
+    return str(model_type) in VIDEO_CONTINUATION_MODEL_TYPES
+
+
+def model_supports_end_image(model_type: str) -> bool:
+    return str(model_type) in END_IMAGE_MODEL_TYPES
 
 
 def i2v_t2v_fallback(model_type: str, image_start: Any) -> str | None:
@@ -243,7 +296,7 @@ def wangp_settings_for_shot(shot: dict[str, Any], board: dict[str, Any], quality
     preset = QUALITY_PRESETS[quality]
     fps, frames = wangp_frame_plan(shot, board, quality)
     width, height = wangp_resolution_for(board, quality)
-    model_type = wangp_model_type_for(shot)
+    model_type = wangp_model_type_for(shot, quality)
     discovered_image = (shot.get("_attachments") or {}).get("image_start")
     if discovered_image and model_type == "t2v_2_2":
         # A per-shot keyframe turns a text-to-video shot into an image-driven shot.
@@ -343,7 +396,7 @@ def wangp_qa_expectations(shot: dict[str, Any], board: dict[str, Any], quality: 
     fallback = (shot.get("_attachment_notes") or {}).get("model_fallback") or {}
     if (
         (shot.get("_attachments") or {}).get("image_start")
-        and wangp_model_type_for(shot) == "t2v_2_2"
+        and wangp_model_type_for(shot, quality) == "t2v_2_2"
         and is_lipsync_shot(shot)
     ):
         shot = dict(shot)
@@ -384,10 +437,6 @@ def _media_bases(shot: dict[str, Any], board: dict[str, Any]) -> list[Path]:
         bases.extend(here.parents)
     bases.append(Path.cwd())
     return bases
-
-
-def is_lipsync_shot(shot: dict[str, Any]) -> bool:
-    return shot.get("mode") == "s2v" or bool(shot.get("lip_sync"))
 
 
 def slice_audio(src: Path, start_s: float, end_s: float, dest: Path) -> Path:
