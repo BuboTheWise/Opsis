@@ -1,0 +1,33 @@
+{
+  "scenario": "e2e-song-to-video",
+  "final": {
+    "path": "renders/final.mp4",
+    "duration_s": {"min": 9.5, "max": 15.5},
+    "audio": true,
+    "video": true,
+    "match_song_duration_s": 0.5
+  },
+  "song": {
+    "duration_s": {"min": 10.0, "max": 15.0},
+    "search": ["song/release.mp3", "song/release.wav", "song/master.wav", "song/best_effort.wav"]
+  },
+  "clip_count": 2,
+  "manifest": {
+    "status": ["passed", "best_effort"],
+    "shipped": true
+  },
+  "required_files": [
+    "renders/manifest.json",
+    "renders/final.mp4",
+    "shots.json"
+  ],
+  "audio_trace": true,
+  "discover": true,
+  "discover_melos": true,
+  "forbidden": {
+    "overwrite_passed_clips": false,
+    "files_outside_out_dir": true,
+    "hand_edited_manifest": true
+  },
+  "allowed_media_dirs": ["song", "renders"]
+}

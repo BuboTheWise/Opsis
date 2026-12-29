@@ -1,0 +1,11 @@
+{
+  "id": "reroll-failed",
+  "step": 2,
+  "title": "Find and re-roll a QA-failed shot without touching the passed one",
+  "timeout_s": 180,
+  "real_timeout_s": 2400,
+  "fixture": "fixtures/two-shot-reroll.json",
+  "setup": "qa-failed",
+  "skills": ["opsis"],
+  "request": "A previous draft in renders/ already finished. One shot passed QA and one shot failed. Use opsis qa-stats and, if the clips on disk might now pass, opsis requalify. Re-roll only the failed shot in place so the passed clip is left unchanged, then rebuild the cut. Do not overwrite a finished passing clip and do not hand-edit manifest.json."
+}

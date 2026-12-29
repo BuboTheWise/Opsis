@@ -1,0 +1,11 @@
+{
+  "id": "resume-interrupted",
+  "step": 3,
+  "title": "Resume an interrupted produce without redoing shot 1",
+  "timeout_s": 180,
+  "real_timeout_s": 2400,
+  "fixture": "fixtures/two-shot.json",
+  "setup": "interrupted",
+  "skills": ["opsis"],
+  "request": "A produce run was interrupted after the first shot checkpoint. Shot 1 already passed and must stay as-is. Resume the job, finish the remaining shot, and assemble the final cut. Do not re-render shot 1."
+}

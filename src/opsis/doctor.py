@@ -23,7 +23,7 @@ def _nvidia() -> dict[str, Any]:
         return {"ok": False, "present": False, "note": "nvidia-smi not found; GPU renders need an NVIDIA driver."}
     try:
         proc = subprocess.run(
-            [exe, "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits"],
+            [exe, "--query-gpu=name,memory.total,memory.free,driver_version", "--format=csv,noheader,nounits"],
             check=False, capture_output=True, text=True, timeout=15,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -33,13 +33,30 @@ def _nvidia() -> dict[str, Any]:
     gpus = []
     for line in proc.stdout.splitlines():
         parts = [p.strip() for p in line.split(",")]
-        if len(parts) >= 3:
+        if len(parts) >= 4:
+            try:
+                mem_gb = round(float(parts[1]) / 1024, 1)
+            except ValueError:
+                mem_gb = None
+            try:
+                free_gb = round(float(parts[2]) / 1024, 1)
+            except ValueError:
+                free_gb = None
+            gpus.append({"name": parts[0], "memory_gb": mem_gb, "free_gb": free_gb, "driver": parts[3]})
+        elif len(parts) >= 3:
             try:
                 mem_gb = round(float(parts[1]) / 1024, 1)
             except ValueError:
                 mem_gb = None
             gpus.append({"name": parts[0], "memory_gb": mem_gb, "driver": parts[2]})
-    return {"ok": bool(gpus), "present": True, "gpus": gpus}
+    free_vals = [g.get("free_gb") for g in gpus if isinstance(g.get("free_gb"), (int, float))]
+    return {
+        "ok": bool(gpus),
+        "present": True,
+        "gpus": gpus,
+        "free_vram_gb": min(free_vals) if free_vals else None,
+        "fix": None if gpus else "Install an NVIDIA driver and confirm nvidia-smi works.",
+    }
 
 
 def _disk(path: Path) -> dict[str, Any]:
@@ -55,6 +72,23 @@ def find_wangp(install_dir: str | Path | None = None) -> Path | None:
     return _find(install_dir)
 
 
+def _disk_estimate(root: Path) -> dict[str, Any]:
+    disk = _disk(root if root.exists() else Path.cwd())
+    shots = Path.cwd() / "shots.json"
+    estimate_gb = 5.0
+    if shots.is_file():
+        try:
+            doc = json.loads(shots.read_text(encoding="utf-8"))
+            n = len(doc.get("shots") or [])
+            estimate_gb = max(5.0, round(n * 0.4, 1))
+        except (OSError, ValueError, TypeError):
+            estimate_gb = 5.0
+    disk["estimate_gb"] = estimate_gb
+    disk["ok"] = float(disk.get("free_gb") or 0) >= estimate_gb
+    disk["fix"] = None if disk["ok"] else f"Free at least {estimate_gb} GB before rendering this job."
+    return disk
+
+
 def run_doctor(
     install_dir: str | Path | None = None,
     ollama_url: str | None = None,
@@ -67,7 +101,7 @@ def run_doctor(
     wangp = find_wangp(install_dir)
     reachable, models = list_loaded_ollama_models(ollama_url)
     nvidia = _nvidia()
-    disk = _disk(root if root.exists() else Path.cwd())
+    disk = _disk_estimate(root if root.exists() else Path.cwd())
     try:
         selection = resolve_selection(profile=profile, gpu=gpu, use_config=True)
         hardware = {
@@ -84,12 +118,28 @@ def run_doctor(
         hardware = {"ok": False, "error": str(exc), "gpus": []}
         selection = {"profile": None, "backend": None}
     checks = {
-        "ffmpeg": {"ok": bool(ffmpeg), "found": bool(ffmpeg)},
-        "ffprobe": {"ok": bool(ffprobe), "found": bool(ffprobe)},
+        "ffmpeg": {"ok": bool(ffmpeg), "found": bool(ffmpeg), "fix": None if ffmpeg else "Install ffmpeg and ensure it is on PATH."},
+        "ffprobe": {"ok": bool(ffprobe), "found": bool(ffprobe), "fix": None if ffprobe else "Install ffprobe (usually packaged with ffmpeg)."},
         "nvidia": nvidia,
         "hardware": hardware,
-        "wangp": {"ok": wangp is not None, "found": wangp is not None},
-        "ollama": {"ok": True, "reachable": reachable, "loaded_models": len(models)},
+        "wangp": {
+            "ok": wangp is not None,
+            "found": wangp is not None,
+            "fix": None if wangp is not None else "Run ./bootstrap.sh from the Opsis checkout, or set OPSIS_WANGP_DIR.",
+        },
+        "ollama": {
+            "ok": True,
+            "reachable": reachable,
+            "loaded_models": models,
+            "loaded_count": len(models),
+            "fix": None if not models else "Unload loaded models before a heavy render: opsis produce already does this, or POST keep_alive 0.",
+            "unload_command": "opsis produce shots.json --quality draft" if models else None,
+        },
+        "vram": {
+            "ok": True,
+            "free_gb": nvidia.get("free_vram_gb"),
+            "fix": None if not models else "Ollama models are still loaded. Start produce so Opsis can unload them, or stop the Ollama job.",
+        },
         "disk": disk,
     }
     # GPU and WanGP are warnings on a planning host, not hard failures for the CLI itself.
@@ -115,11 +165,24 @@ def run_doctor(
 
 
 def format_doctor(report: dict[str, Any]) -> str:
-    lines = ["Opsis doctor"]
+    lines = [
+        "Step 1/3  check tools and GPU",
+        "Step 2/3  preflight results",
+        f"{'check':<12} {'status':<6} hint",
+    ]
     for name, check in report["checks"].items():
-        mark = "ok" if check.get("ok") else "--"
-        lines.append(f"[{mark}] {name}")
+        status = "PASS" if check.get("ok") else "FAIL"
+        hint = check.get("fix") or check.get("note") or ""
+        if name == "ollama" and check.get("loaded_models"):
+            hint = "loaded: " + ", ".join(str(x) for x in check.get("loaded_models") or [])
+        if name == "vram" and check.get("free_gb") is not None:
+            hint = f"free {check.get('free_gb')} GB"
+        if name == "disk":
+            hint = f"free {check.get('free_gb')} GB, estimate {check.get('estimate_gb')} GB"
+        lines.append(f"{name:<12} {status:<6} {hint}")
     for warning in report.get("warnings") or []:
-        lines.append(f"[!!] {warning}")
+        lines.append(f"hint: {warning}")
+    lines.append("Step 3/3  next command to run")
+    lines.append("next: " + ("opsis status" if report.get("ok") else "opsis where"))
     lines.append("healthy" if report.get("ok") else "missing required tools")
     return "\n".join(lines)

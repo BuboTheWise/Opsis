@@ -1,0 +1,23 @@
+{
+  "schema": "melos-job/1",
+  "job_id": "opsis-e2e-song",
+  "project": "opsis-agent-test",
+  "track": "canal-lantern",
+  "version": "v1",
+  "mode": "text2music",
+  "caption": "original warm acoustic instrumental, soft piano and brushed drums, gentle canal evening mood, clear stereo image",
+  "bpm": 92,
+  "keyscale": "C major",
+  "parts": [
+    {
+      "id": "main",
+      "lyrics": "[Instrumental]",
+      "duration_s": 12
+    }
+  ],
+  "seeds": [4242],
+  "qa": {
+    "vocal_profile": "instrumental",
+    "style_gates": "off"
+  }
+}

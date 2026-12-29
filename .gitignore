@@ -16,3 +16,5 @@ runs/
 .opsis-ui/
 .tui-job.json
 .tui-job.log
+agent-tests/results/*.json
+!agent-tests/results/.gitkeep

@@ -12,11 +12,35 @@ Opsis is a thin, local-first orchestrator. It does **not** reimplement a video e
 
 It is meant to sit beside [Pithos](https://github.com/BuboTheWise/Pithos), [Kryptos](https://github.com/BuboTheWise/Kryptos), [Pinax](https://github.com/BuboTheWise/Pinax), [Polygraph](https://github.com/BuboTheWise/Polygraph), and [Aedifico](https://github.com/BuboTheWise/Aedifico). A small orchestrator can plan the shots; a 24 GB GPU host renders them.
 
+## Verify your install with a Hermes agent
+
+Copy this prompt to a Hermes agent. It does not assume any install path. The same text is the canonical copy in [docs/AGENT-TESTS.md](docs/AGENT-TESTS.md).
+
+```text
+Load the opsis and melos skills. Run opsis where and melos where. If a repo is missing, clone it from github.com/BuboTheWise and pip install -e it. Run doctor on this machine. Run the mock battery: opsis agent-test --all --with-melos --backend mock. If doctor reports no usable GPU here, run the real battery on a GPU host the user names over SSH; otherwise run it locally with --backend real --model <your ollama model>. Report the combined PASS/FAIL table, the path to the final muxed video, and the human_command for each step.
+```
+
+## Run it yourself
+
+```fish
+python -m pip install -e .
+opsis where
+opsis doctor
+opsis projects
+opsis status
+opsis clean --dry-run
+opsis agent-test --all --with-melos --backend mock --agent stub --model stub
+```
+
+Details: [docs/AGENT-TESTS.md](docs/AGENT-TESTS.md).
+
 **Running a production?** Follow the [operator runbook](docs/RUNBOOK.md): keyframes, video production, review, and recovery.
 
 **New here? Start with [How Opsis Works](docs/HOW-IT-WORKS.md)**, a plain-English tour of the seven pipeline stages, with a diagram.
 
 **Using the terminal dashboard?** Read the [TUI user guide](docs/TUI-GUIDE.md): install, first keys to press, health counts, and how to detach without stopping a render.
+
+**Checking that a Hermes agent can drive the pipeline?** Read [agent-in-the-loop tests](docs/AGENT-TESTS.md).
 
 ## Quickstart
 
@@ -404,6 +428,11 @@ Queue records use anonymous worker IDs and relative paths; they do not store hos
 | `opsis queue` | `init`, `status`, and `finish` a shared-folder render queue |
 | `opsis worker` | Claims and renders shots from a shared-folder queue |
 | `opsis assemble` | Trims to the shot windows, concatenates, muxes audio, strips metadata. `--burn-lyrics` burns lyric subtitles |
+| `opsis where` | Discovers Opsis, Melos, WanGP, and project roots. `--json` for agents |
+| `opsis projects` | Lists `shots.json` files under discovered project roots |
+| `opsis status` | Running or detached job progress, worker PID, ETA, reattach and stop commands |
+| `opsis clean` | Dry-run by default: lists failed or superseded attempts and temps without touching finished clips |
+| `opsis agent-test` | Agent-in-the-loop functional tests graded against expected samples. See `docs/AGENT-TESTS.md` |
 
 Every verb accepts `--json`.
 
