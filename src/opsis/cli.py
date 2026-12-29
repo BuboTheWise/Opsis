@@ -325,6 +325,25 @@ def _resolve_produce_inputs(args: argparse.Namespace) -> tuple[Path, str, int, P
     return target, backend or "mock", int(max_attempts or 3), audio
 
 
+def cmd_lint(args: argparse.Namespace) -> int:
+    from opsis.continuity import lint_storyboard
+
+    try:
+        board = validate_storyboard(load_json(args.storyboard))
+    except (SchemaError, OSError, ValueError, json.JSONDecodeError) as exc:
+        payload = {"ok": False, "error": str(exc), "errors": [str(exc)], "next_actions": ["Pass a valid shots.json storyboard."]}
+        _print(payload, True if args.json else False)
+        return 2
+    errors = lint_storyboard(board, storyboard_dir=Path(args.storyboard).expanduser().resolve().parent)
+    payload = {
+        "ok": not errors,
+        "errors": errors,
+        "text": "lint passed" if not errors else "\n".join(errors),
+    }
+    _print(payload, args.json)
+    return 0 if not errors else 1
+
+
 def cmd_scene(args: argparse.Namespace) -> int:
     from opsis.scenes import SceneError, atomic_write_json, list_scenes, merge_shots
 
@@ -1101,6 +1120,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     _add_qa_bar_flags(p)
     p.set_defaults(func=cmd_requalify)
+
+    p = sub.add_parser("lint", help="Check a storyboard for continuity errors before rendering")
+    p.add_argument("storyboard", help="shots.json storyboard")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_lint)
 
     p = sub.add_parser("scene", help="Merge consecutive shots into a chained scene, or list scenes")
     ssub = p.add_subparsers(dest="scene_action", required=True)

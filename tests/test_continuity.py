@@ -1,0 +1,110 @@
+"""Continuity prompt rules and opsis lint."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from opsis.cli import main
+from opsis.continuity import lint_storyboard
+from opsis.storyboard import prepare_board
+
+
+def _board(shot: dict) -> dict:
+    base = {
+        "id": "shot-001",
+        "start_s": 0.0,
+        "end_s": 6.0,
+        "duration_s": 6.0,
+        "seed": 1,
+        "mode": "i2v",
+        "lip_sync": False,
+        "keyframe_prompt": "medium shot of Claudia at the bench",
+        "motion_prompt": "Slow push-in. Claudia watches the ember.",
+    }
+    base.update(shot)
+    return {
+        "schema": "opsis-storyboard/1",
+        "duration_s": 6.0,
+        "fps": 24,
+        "width": 160,
+        "height": 96,
+        "persona": "claudia",
+        "look": "obsidian-trench",
+        "custom_looks": {
+            "obsidian-trench": "a matte-black trench coat, a thin black headset microphone at her cheek",
+        },
+        "shots": [base],
+    }
+
+
+def test_non_s2v_strips_singing_and_keeps_lips_closed(tmp_path: Path) -> None:
+    board = _board({"motion_prompt": "Claudia sings throughout the vocal, mouth opens wide."})
+    prepared, _ = prepare_board(board, storyboard_dir=tmp_path, persona="claudia")
+    text = prepared["shots"][0]["composed_prompt"].lower()
+    assert "sings" not in text
+    assert "singing" not in text
+    assert "lips closed" in text
+    assert "open mouth" in prepared["shots"][0]["composed_negative_prompt"]
+
+
+def test_s2v_may_describe_singing(tmp_path: Path) -> None:
+    board = _board({
+        "mode": "s2v",
+        "lip_sync": True,
+        "motion_prompt": "Claudia sings, mouth opens with the vocal.",
+    })
+    prepared, _ = prepare_board(board, storyboard_dir=tmp_path, persona="claudia")
+    assert "sings" in prepared["shots"][0]["composed_prompt"].lower()
+
+
+def test_headset_and_single_persona_rules(tmp_path: Path) -> None:
+    board = _board({})
+    prepared, _ = prepare_board(board, storyboard_dir=tmp_path, persona="claudia")
+    shot = prepared["shots"][0]
+    assert "one headset microphone" in shot["composed_prompt"]
+    assert "only one woman" in shot["composed_prompt"]
+    neg = shot["composed_negative_prompt"]
+    for phrase in ("second microphone", "handheld microphone", "mic stand", "moustache", "facial hair", "twins", "duplicate person", "clone"):
+        assert phrase in neg
+
+
+def test_prop_handoff_and_knife_and_grip(tmp_path: Path) -> None:
+    board = _board({
+        "uses_knife": True,
+        "knife_visible": True,
+        "prop_images": ["props/references/claudia-machaira-crossdraw.jpg"],
+        "prop_handoff": {"giver": "Claudia", "receiver": "the neighbor", "prop": "a lit lantern"},
+        "prop_grips": "holds the iron by the handle",
+        "keyframe_prompt": "Claudia holds a soldering iron and a single sheathed knife worn horizontally",
+        "background_extras": True,
+    })
+    prepared, _ = prepare_board(board, storyboard_dir=tmp_path, persona="claudia")
+    shot = prepared["shots"][0]
+    assert "Claudia gives a lit lantern to the neighbor, the neighbor keeps it" in shot["composed_prompt"]
+    assert "a single sheathed knife worn horizontally" in shot["composed_prompt"]
+    assert "holds the iron by the handle" in shot["composed_prompt"]
+    assert "multiple blades" in shot["composed_negative_prompt"]
+    assert "handing it back" in shot["composed_negative_prompt"]
+    assert "morphing props" in shot["composed_negative_prompt"]
+    assert any("crossdraw" in str(p) for p in shot["prop_images"])
+
+
+def test_lint_prescriptive_errors(tmp_path: Path) -> None:
+    board = _board({
+        "motion_prompt": "Claudia sings as she works beside two neighbors.",
+        "keyframe_prompt": "Claudia and two neighbors, a knife on the bench, soldering iron in hand",
+    })
+    errors = lint_storyboard(board, storyboard_dir=tmp_path)
+    joined = "\n".join(errors)
+    assert "must not describe singing" in joined
+    assert "background_extras" in joined
+    assert "uses_knife" in joined
+    path = tmp_path / "shots.json"
+    path.write_text(json.dumps(board), encoding="utf-8")
+    assert main(["lint", str(path), "--json"]) == 1
+
+    clean = _board({})
+    assert lint_storyboard(clean, storyboard_dir=tmp_path) == []
+    path.write_text(json.dumps(clean), encoding="utf-8")
+    assert main(["lint", str(path)]) == 0
