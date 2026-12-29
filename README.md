@@ -302,6 +302,7 @@ Storyboards can set defaults and per-shot overrides (all optional, so older `ops
 - `"persona": null` on a shot leaves the persona, its look, and its face sheet off that shot (use it for B-roll).
 - Look priority: shot `wardrobe` text, then shot `look`, then `--look`, then the storyboard `look`, then the persona `default_look`. `custom_looks` in the storyboard override persona looks with the same name.
 - The render prompt is built as identity + look + shot prompt + acting beats, without repeating text the shot already contains. Close-ups and lip-sync shots use the full identity; wide shots use the short one.
+- Optional `persona_direction` sets the project's demeanor as actions. A storyboard can opt into a named preset, for example `"persona_direction": "claudia/composed-play"`, or supply its own `baseline` and `beats`. On each persona shot that shows a face or body, Opsis appends the baseline, the guardrails, and one beat to both the keyframe prompt and the video prompt. Beats are distributed so the same beat is not repeated inside a scene. A shot can set `"beat": "closer"` to use the preset's closing sequence, or set `beat` to an index or an action phrase. Hands-only shots and shots with `"persona": null` are left alone. Describe what she does. Mood adjectives such as sultry, seductive, sexy, dry, knowing, deadpan, and mock innocence are obeyed literally and stack; `opsis lint` warns when a prompt uses them.
 - The negative prompt merges the storyboard negative prompt, the shot negative prompt, and the persona never-list.
 
 ```bash

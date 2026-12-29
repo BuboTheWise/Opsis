@@ -571,8 +571,29 @@ def prepare_board(
             "storyboard_dir": str(base.resolve()),
         }
     from opsis.continuity import apply_continuity
+    from opsis.persona_direction import append_direction, assign_beats, direction_clause, resolve_direction
 
     apply_continuity(out, storyboard_dir=base, personas={k: v for k, v in cache.items() if v})
+    try:
+        direction = resolve_direction(out, storyboard_dir=base)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        direction = None
+        warnings.append(str(exc))
+    if direction:
+        assigned = assign_beats(out, direction)
+        for shot in out["shots"]:
+            beat = assigned.get(str(shot.get("id") or ""))
+            if not beat:
+                continue
+            clause = direction_clause(direction, beat)
+            shot["composed_prompt"] = append_direction(str(shot.get("composed_prompt") or ""), clause)
+            shot["composed_keyframe_prompt"] = append_direction(str(shot.get("composed_keyframe_prompt") or ""), clause)
+            info = dict(shot.get("_opsis") or {})
+            info["persona_direction"] = clause
+            info["persona_beat"] = beat
+            if direction.get("preset"):
+                info["persona_direction_preset"] = direction["preset"]
+            shot["_opsis"] = info
     for name, doc in cache.items():
         notes[name] = {"found": doc is not None, "location": (doc or {}).get("_location")}
     report = {

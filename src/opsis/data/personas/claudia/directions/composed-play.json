@@ -1,0 +1,20 @@
+{
+  "id": "composed-play",
+  "persona": "claudia",
+  "baseline": "she stays still, shoulders relaxed, upright and easy, and does not fidget",
+  "guardrails": "she blinks naturally and keeps her eyes alive; each smile fades back to calm; her hands stay slow, fluid, and open",
+  "beats": [
+    "holds the lens for two beats, then a slow one-sided half-smile",
+    "dips her chin and looks up at the lens through her lashes",
+    "lifts one eyebrow slightly; the rest of her face stays calm",
+    "glances off to camera right for a beat, then her eyes return to the lens",
+    "a slow closed-mouth smile that reaches her eyes, then settles back to calm",
+    "tilts her head a few degrees while keeping eye contact",
+    "looks back over her shoulder at the lens with a soft smile, body turned away",
+    "leans slightly toward the lens, then settles back",
+    "a slow open-palm gesture that ends still",
+    "stays perfectly still while rain or motion moves around her",
+    "looks down at a prop, then back up to the lens with a faint smile"
+  ],
+  "closer": "she holds the lens with a calm face and blinks naturally; a faint one-sided smirk with a tiny head tilt; her face settles back to calm for a beat; her eyes drop down and off to camera right for about one second; her eyes return to the lens; a slow closed-mouth smile spreads while she dips her chin and tilts her head slightly, looking up through her lashes; then she holds still"
+}

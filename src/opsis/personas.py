@@ -558,10 +558,14 @@ def _install_bundled_claudia(directory: Path, reason: str) -> dict[str, Any]:
         raise PersonaError(f"could not fetch the Claudia canon: {reason}")
     directory.mkdir(parents=True, exist_ok=True)
     copied: list[str] = []
-    for item in sorted(bundled.iterdir()):
-        if item.is_file():
-            shutil.copy2(item, directory / item.name)
-            copied.append(item.name)
+    for item in sorted(bundled.rglob("*")):
+        if not item.is_file():
+            continue
+        rel = item.relative_to(bundled)
+        dest = directory / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(item, dest)
+        copied.append(rel.as_posix())
     loaded = persona_from_dir(directory)
     loaded["_location"] = "cache"
     return {

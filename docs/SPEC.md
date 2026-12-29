@@ -14,6 +14,7 @@ Opsis orchestrates local video generation. WanGP is the render engine. Opsis own
 - `shots[]`: `id`, `start_s`, `end_s`, `duration_s`, `seed`, `keyframe_prompt`, `motion_prompt`, `mode` (`t2v`, `i2v`, `s2v`), `lip_sync`, `model`
 - optional `continue_from`: previous consecutive shot id. Those shots form one chained scene.
 - optional `scenes[]`: `{id, shot_ids, start_s, end_s, duration_s}` written by `opsis scene merge`
+- optional `persona_direction`: a preset name such as `claudia/composed-play`, or `{baseline, beats, closer}`. A shot may set `beat` to `closer`, an integer index, or an action phrase. Prompt assembly appends the baseline, guardrails, and one beat to the keyframe prompt and the video prompt of each persona shot that shows a face or body, without repeating a beat inside a scene.
 
 Shot windows target 6.5 seconds and stay between 5 and 8 seconds when the song is long enough. Boundaries snap to a beat grid when one is present and the snap stays inside that range.
 
