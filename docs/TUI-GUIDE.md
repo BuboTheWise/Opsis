@@ -123,6 +123,7 @@ Press `?` in the dashboard to open this list. Press `Esc` or `?` again to close 
 | `v` | Cycle quality: `draft` → `fast` → `final` → `draft` |
 | `b` | Toggle best-effort (assemble even if some shots failed QA) |
 | `c` | Rebuild the contact sheet |
+| `p` | Show the path of `keyframes/prop-review.png`, or say that it is not there yet |
 | `l` | Show or hide the raw log |
 | `f` | Refresh status from disk |
 | `?` | Open or close this help |
@@ -168,6 +169,7 @@ Passed 12  Failed 1  Retrying 1  Active 1  Pending 30  Skipped 2  33%  Elapsed 1
 | **Render** | Wall-clock GPU time for that shot, including every retry. `--` while queued, a live elapsed value such as `4m 12s` while running, `11m 14s` when finished, and `reused` when the clip was kept from an earlier pass. |
 | **Try/Seed** | Attempt number and seed, for example `2 / 1000`. |
 | **QA** | Last QA failure, including while a retry is running, for example `RESOLUTION_MISMATCH (got 832x464, expected 832x480)`. A passed shot with little motion shows `warn LOW_MOTION`, which is a warning rather than a failure. Empty when the latest finished attempt passed with no warning. |
+| **Props** | Prop QA badge: `OK`, `MISS`, `OFF`, `SCALE`, or `SKIP`. Blank when the shot has no prop QA result. |
 
 `Clip E/M` is media length, not render time. A 7-second clip can still take many minutes of GPU work; that cost is the **Render** column.
 

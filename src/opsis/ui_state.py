@@ -24,6 +24,7 @@ _WRITER: ContextVar["EventWriter | None"] = ContextVar("opsis_ui_event_writer", 
 DEFAULT_ARTIFACTS = {
     "manifest": None,
     "contact_sheet": None,
+    "prop_review": None,
     "final": None,
     "review": None,
     "history": [],

@@ -117,6 +117,32 @@ def format_clip_seconds(value: float | None) -> str:
     return f"{float(value):.2f}s"
 
 
+def format_prop_badge(prop_qa: object) -> str:
+    """Short TUI badge for a shot's prop QA record."""
+    if not isinstance(prop_qa, dict):
+        return ""
+    results = prop_qa.get("results") if isinstance(prop_qa.get("results"), list) else []
+    reasons = [str(item.get("reason") or "") for item in results if isinstance(item, dict)]
+    warnings = []
+    for item in results:
+        if isinstance(item, dict):
+            warnings.extend(str(w) for w in (item.get("warnings") or []))
+    if "PROP_MISSING" in reasons:
+        return "MISS"
+    if "PROP_OFF_MODEL" in reasons:
+        return "OFF"
+    status = str(prop_qa.get("status") or "")
+    if status == "skipped" or (reasons and all(reason == "PROP_QA_UNAVAILABLE" for reason in reasons)):
+        return "SKIP"
+    if "PROP_SCALE_DRIFT" in warnings and status != "failed":
+        return "SCALE"
+    if status == "passed":
+        return "OK"
+    if status == "failed":
+        return "OFF"
+    return ""
+
+
 def format_clip_cell(
     expected_s: float | None,
     measured_s: float | None,

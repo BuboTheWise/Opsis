@@ -18,6 +18,7 @@ from opsis.ui_gpu import format_gpu_vitals, read_gpu_vitals
 from opsis.ui_progress import (
     anomaly_alerts,
     format_clip_cell,
+    format_prop_badge,
     format_inner_progress,
     format_render_cell,
     health_counts,
@@ -44,6 +45,7 @@ Keys
   v          Cycle quality draft / fast / final
   b          Toggle best-effort
   c          Rebuild the contact sheet
+  p          Show the prop review sheet path
   l          Show or hide the raw log
   f          Refresh from disk
   1-4        Switch steps
@@ -191,6 +193,7 @@ class OpsisApp(App[None]):
         Binding("v", "cycle_quality", "Quality"),
         Binding("b", "toggle_best", "Best-effort"),
         Binding("c", "contact", "Contact"),
+        Binding("p", "prop_review", "Prop review"),
         Binding("x", "stop_job", "Stop"),
         Binding("l", "toggle_log", "Log"),
         Binding("?", "help", "Help"),
@@ -236,6 +239,7 @@ class OpsisApp(App[None]):
             table.add_column("Render", width=9),
             table.add_column("Try/Seed", width=12),
             table.add_column("QA"),
+            table.add_column("Props", width=7),
         ]
         self._install_signals()
         self.refresh_view()
@@ -397,6 +401,7 @@ class OpsisApp(App[None]):
             render,
             f"{attempt} / {seed}",
             qa,
+            format_prop_badge(item.get("prop_qa")),
         )
 
     def _sync_item_table(self, state: dict[str, Any], run: dict[str, Any]) -> None:
@@ -605,6 +610,18 @@ class OpsisApp(App[None]):
 
     def action_contact(self) -> None:
         self._launch("contact-sheet")
+
+    def action_prop_review(self) -> None:
+        review = ((self.controller.state.get("artifacts") or {}).get("prop_review"))
+        path = Path(review) if review else None
+        if path is None or not path.is_file():
+            project = Path(str((self.controller.state.get("project") or {}).get("input") or "."))
+            candidate = project.resolve().parent / "keyframes" / "prop-review.png"
+            path = candidate if candidate.is_file() else None
+        if path is None:
+            self._set_status("No prop-review.png yet. Run keyframes with prop QA first.")
+            return
+        self._set_status(str(path))
 
     def _launch(self, action: str, item_ids: list[str] | None = None) -> None:
         if self.controller.running:
