@@ -106,6 +106,25 @@ def _read_job(path: Path) -> dict[str, Any] | None:
     return doc if isinstance(doc, dict) else None
 
 
+def _resolve_step_audio(config: dict[str, Any], storyboard: Path, out_dir: Path) -> Path | None:
+    from opsis.contact_sheet import read_manifest
+    from opsis.reuse import AudioResolveError, require_assembly_audio
+    from opsis.schema import validate_storyboard
+
+    board = validate_storyboard(load_json(storyboard))
+    previous = read_manifest(out_dir / "manifest.json") if (out_dir / "manifest.json").is_file() else None
+    try:
+        return require_assembly_audio(
+            board,
+            storyboard,
+            explicit=config.get("audio"),
+            previous=previous,
+            out_dir=out_dir,
+        )
+    except AudioResolveError as exc:
+        raise ValueError(str(exc)) from exc
+
+
 def build_command(
     config: dict[str, Any],
     state: dict[str, Any],
@@ -126,8 +145,9 @@ def build_command(
             cmd.extend(["--profile", str(config["profile"])])
 
     def add_audio(cmd: list[str]) -> None:
-        if config.get("audio"):
-            cmd.extend(["--audio", str(Path(config["audio"]).resolve())])
+        audio = _resolve_step_audio(config, storyboard, out_dir)
+        if audio is not None:
+            cmd.extend(["--audio", str(audio)])
 
     def add_events(cmd: list[str], event_step: str) -> None:
         cmd.extend(["--progress-jsonl", str(_events_path(config, event_step))])
@@ -223,21 +243,9 @@ def build_command(
             "--out", str(out_dir / "final.mp4"),
             "--manifest", str(out_dir / "manifest.json"),
         ])
-        if config.get("audio"):
-            argv.extend(["--audio", str(Path(config["audio"]).resolve())])
-        else:
-            try:
-                from opsis.contact_sheet import read_manifest
-                from opsis.reuse import restore_audio
-                from opsis.schema import validate_storyboard
-
-                previous = read_manifest(out_dir / "manifest.json")
-                board = validate_storyboard(load_json(storyboard))
-                recovered, _ = restore_audio(previous, board, storyboard, out_dir)
-                if recovered is not None:
-                    argv.extend(["--audio", str(recovered)])
-            except Exception:  # noqa: BLE001
-                pass
+        audio = _resolve_step_audio(config, storyboard, out_dir)
+        if audio is not None:
+            argv.extend(["--audio", str(audio)])
         if options.get("allow_best_effort"):
             argv.append("--allow-best-effort")
         add_events(argv, "assemble")
@@ -270,6 +278,9 @@ class Controller:
         self._descendants: dict[int, str] = {}
         self._started = 0.0
         self._finished_run: dict[str, Any] | None = None
+        self.assemble_banner: str | None = None
+        self.assemble_idle: str | None = None
+        self.assemble_error: str | None = None
         self._step = self.state.get("active_step")
         self._cancel_requested = False
         self.job: dict[str, Any] | None = None
@@ -393,6 +404,9 @@ class Controller:
         self._log_offset = 0
         self._started = time.monotonic()
         self._finished_run = None
+        self.assemble_banner = None
+        self.assemble_idle = None
+        self.assemble_error = None
         self._step = event_step
         self.logs.clear()
         self.state["run"]["status"] = "running"
@@ -495,6 +509,8 @@ class Controller:
         except Exception:  # noqa: BLE001
             pass
         self.state["run"] = finished
+        if self._step == "assemble":
+            self._capture_assemble_result(finished)
         if self._cancel_requested:
             for item in self.state.get("items") or []:
                 if item["id"] in previous_running and item.get("status") not in {"passed", "reused"}:
@@ -515,6 +531,59 @@ class Controller:
                 job_file.write_text(json.dumps(job, indent=2) + "\n", encoding="utf-8")
             except OSError:
                 pass
+
+    def _capture_assemble_result(self, finished: dict[str, Any]) -> None:
+        from opsis.assemble import format_assemble_summary, format_probe_check, relative_output_path, verify_assembled_file
+        from opsis.schema import validate_storyboard
+
+        out_dir = Path(self.config["out_dir"]).resolve()
+        final = out_dir / "final.mp4"
+        logs = list(self.logs)
+        if finished.get("status") == "passed" and final.is_file():
+            try:
+                board = validate_storyboard(load_json(_resolved_storyboard(self.config)))
+                expect_audio = any("audio muxed" in line for line in logs) or bool(self.config.get("audio"))
+                # Prefer the manifest flag when present.
+                manifest_path = out_dir / "manifest.json"
+                if manifest_path.is_file():
+                    try:
+                        man = load_json(manifest_path)
+                        if "audio_muxed" in man:
+                            expect_audio = bool(man.get("audio_muxed"))
+                    except (OSError, ValueError):
+                        pass
+                probe = verify_assembled_file(final, board, expect_audio=expect_audio)
+                summary = format_assemble_summary(final, probe, audio_muxed=bool(probe.get("has_audio")))
+                probe_line = format_probe_check(probe)
+                self.assemble_banner = f"{summary}\n{probe_line}"
+                rel = relative_output_path(final)
+                self.assemble_idle = f"{rel} exists — play with: ffplay {rel}"
+                self.assemble_error = None if probe.get("ok") else probe_line
+            except Exception as exc:  # noqa: BLE001
+                rel = relative_output_path(final)
+                self.assemble_banner = f"Assemble complete: {rel}"
+                self.assemble_idle = f"{rel} exists — play with: ffplay {rel}"
+                self.assemble_error = str(exc)
+            return
+        phase = None
+        tail_lines: list[str] = []
+        for line in logs:
+            if line.startswith("Assemble failed during "):
+                phase = line.split("Assemble failed during ", 1)[-1].strip()
+                tail_lines = []
+                continue
+            if phase:
+                tail_lines.append(line)
+        if phase:
+            tail = "\n".join(tail_lines[-12:]).strip()
+            self.assemble_error = f"Assemble failed during {phase}" + (f"\n{tail}" if tail else "")
+            self.assemble_banner = self.assemble_error
+            self.assemble_idle = self.assemble_error
+        elif finished.get("status") == "failed":
+            err = next((line for line in reversed(logs) if line.strip()), "assemble failed")
+            self.assemble_error = err
+            self.assemble_banner = err
+            self.assemble_idle = err
 
     def cancel(self) -> None:
         if not self.running:

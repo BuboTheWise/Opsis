@@ -1627,6 +1627,11 @@ def run_multi_gpu(
     prev_settings = previous.get("run_settings") if isinstance(previous.get("run_settings"), dict) else {}
 
     board = validate_storyboard(load_json(storyboard))
+    if audio is None:
+        from opsis.reuse import require_assembly_audio, storyboard_declares_audio
+
+        if storyboard_declares_audio(board):
+            audio = require_assembly_audio(board, storyboard)
     if incremental:
         if quality is None and previous.get("quality"):
             quality = str(previous["quality"])

@@ -11,6 +11,12 @@ from typing import Any
 from opsis.contact_sheet import clip_files, recorded_clip, relative_location, resolve_location
 from opsis.provenance import sha256_file
 
+AUDIO_SUFFIXES = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".opus", ".wma"}
+
+
+class AudioResolveError(ValueError):
+    """Storyboard declares audio that cannot be found or does not match audio_sha256."""
+
 
 def has_audio(path: Path) -> bool:
     try:
@@ -47,6 +53,119 @@ def cache_audio(audio: str | Path | None, out: Path) -> dict[str, Any]:
     return info
 
 
+def _audio_refs(board: dict[str, Any]) -> list[str]:
+    refs: list[str] = []
+    audio = board.get("audio")
+    if isinstance(audio, str) and audio.strip():
+        refs.append(audio.strip())
+    source = board.get("source")
+    if isinstance(source, dict):
+        path = source.get("path")
+        kind = source.get("kind")
+        if isinstance(path, str) and path.strip():
+            suffix = Path(path).suffix.lower()
+            if kind == "audio" or suffix in AUDIO_SUFFIXES:
+                if path.strip() not in refs:
+                    refs.append(path.strip())
+    return refs
+
+
+def storyboard_declares_audio(board: dict[str, Any]) -> bool:
+    if _audio_refs(board):
+        return True
+    digest = board.get("audio_sha256")
+    return isinstance(digest, str) and bool(digest.strip())
+
+
+def find_storyboard_media(value: str, storyboard_path: str | Path) -> Path | None:
+    """Resolve a storyboard-relative media path.
+
+    Tries the path as given when absolute, then relative to the storyboard
+    directory, then each parent directory so a repo-root-relative path such as
+    ``tracks/<track>/audio/<file>.mp3`` still resolves when shots.json lives in
+    a nested folder.
+    """
+    raw = Path(value).expanduser()
+    if raw.is_absolute():
+        return raw.resolve() if raw.is_file() else None
+    start = Path(storyboard_path).resolve()
+    here = start.parent if start.suffix or start.is_file() else start
+    seen: set[Path] = set()
+    for base in [here, *here.parents, Path.cwd()]:
+        resolved_base = base.resolve()
+        if resolved_base in seen:
+            continue
+        seen.add(resolved_base)
+        candidate = resolved_base / raw
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
+def resolve_storyboard_audio(board: dict[str, Any], storyboard_path: str | Path) -> Path | None:
+    """Find the soundtrack declared on the storyboard, verifying audio_sha256 when present."""
+    found: Path | None = None
+    for ref in _audio_refs(board):
+        found = find_storyboard_media(ref, storyboard_path)
+        if found is not None:
+            break
+    digest = board.get("audio_sha256")
+    expected = digest.strip().lower() if isinstance(digest, str) and digest.strip() else None
+    if found is None:
+        return None
+    if expected and sha256_file(found) != expected:
+        raise AudioResolveError(
+            f"storyboard audio_sha256 does not match {found.name}; "
+            "refusing to assemble with a different soundtrack"
+        )
+    return found
+
+
+def require_assembly_audio(
+    board: dict[str, Any],
+    storyboard_path: str | Path,
+    *,
+    explicit: str | Path | None = None,
+    no_audio: bool = False,
+    previous: dict[str, Any] | None = None,
+    out_dir: str | Path | None = None,
+) -> Path | None:
+    """Pick the soundtrack for assemble/produce.
+
+    ``--audio`` wins. ``--no-audio`` forces a silent export. Otherwise the
+    storyboard audio is required when the storyboard declares it; a missing
+    declared file is an error, never a silent video.
+    """
+    if no_audio:
+        return None
+    if explicit is not None:
+        path = Path(explicit).expanduser()
+        if not path.is_file():
+            raise AudioResolveError(f"audio file not found: {path}")
+        digest = board.get("audio_sha256")
+        expected = digest.strip().lower() if isinstance(digest, str) and digest.strip() else None
+        if expected and sha256_file(path) != expected:
+            raise AudioResolveError(
+                f"storyboard audio_sha256 does not match {path.name}; "
+                "refusing to assemble with a different soundtrack"
+            )
+        return path.resolve()
+    declared = storyboard_declares_audio(board)
+    found = resolve_storyboard_audio(board, storyboard_path)
+    if found is not None:
+        return found
+    if declared:
+        refs = ", ".join(_audio_refs(board)) or "audio_sha256"
+        raise AudioResolveError(
+            f"storyboard declares audio ({refs}) but the file was not found; "
+            "pass --audio with the soundtrack, or --no-audio to export a silent video"
+        )
+    if previous is not None and out_dir is not None:
+        restored, _ = restore_audio(previous, board, Path(storyboard_path), Path(out_dir))
+        return restored
+    return None
+
+
 def restore_audio(
     previous: dict[str, Any],
     board: dict[str, Any],
@@ -67,15 +186,18 @@ def restore_audio(
         if not settings.get("audio") and not settings.get("audio_cache"):
             return None, False
 
+    found = resolve_storyboard_audio(board, board_path)
+    if found is not None:
+        return found, False
     base = board_path.resolve().parent
     candidates: list[Any] = [board.get("audio")]
     source = board.get("source")
     if isinstance(source, dict) and source.get("kind") == "audio":
         candidates.append(source.get("path"))
     for candidate in candidates:
-        found = resolve_location(candidate, base)
-        if found is not None:
-            return found, False
+        located = resolve_location(candidate, base)
+        if located is not None:
+            return located, False
 
     final = out / "final.mp4"
     if final.is_file() and has_audio(final):

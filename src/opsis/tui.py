@@ -119,6 +119,8 @@ class OpsisApp(App[None]):
         padding: 0 1;
     }
     #ui-alert { color: #ffcc66; }
+    #ui-alert.assemble-ok { color: #7dcea0; }
+    #ui-alert.assemble-fail { color: #ff6b6b; }
     #ui-health { color: #9cdcfe; }
     #ui-body { height: 1fr; }
     #ui-items { width: 3fr; }
@@ -199,7 +201,7 @@ class OpsisApp(App[None]):
         self._item_columns = [
             table.add_column("ID", width=10),
             table.add_column("Section", width=7),
-            table.add_column("Status", width=8),
+            table.add_column("Status", width=11),
             table.add_column("Clip E/M", width=17),
             table.add_column("Render", width=9),
             table.add_column("Try/Seed", width=12),
@@ -306,15 +308,30 @@ class OpsisApp(App[None]):
         )
         self.query_one("#ui-health", Static).update(health)
         alerts = anomaly_alerts(state)
-        self.query_one("#ui-alert", Static).update(" | ".join(alerts))
+        alert_widget = self.query_one("#ui-alert", Static)
+        banner = self.controller.assemble_banner if state.get("active_step") == "assemble" else None
+        if banner and not self.controller.running:
+            alert_widget.update(banner)
+            alert_widget.set_class(not bool(self.controller.assemble_error), "assemble-ok")
+            alert_widget.set_class(bool(self.controller.assemble_error), "assemble-fail")
+        else:
+            alert_widget.update(" | ".join(alerts))
+            alert_widget.set_class(False, "assemble-ok")
+            alert_widget.set_class(False, "assemble-fail")
         self.query_one("#ui-inner", Static).update("Live: " + format_inner_progress(self.inner))
 
         self._sync_item_table(state, run)
         total = counts["total"] or 1
         done = counts["passed"] + counts["failed"] + counts["skipped"]
-        self.query_one("#ui-progress", ProgressBar).update(progress=int(done / total * 100))
+        if state.get("active_step") == "assemble" and run.get("percent") is not None:
+            self.query_one("#ui-progress", ProgressBar).update(progress=int(run.get("percent") or 0))
+        else:
+            self.query_one("#ui-progress", ProgressBar).update(progress=int(done / total * 100))
         completed = run.get("completed") if run.get("total") else done
         total_run = run.get("total") or counts["total"]
+        if state.get("active_step") == "assemble" and run.get("shot_total"):
+            completed = run.get("shot_index") or 0
+            total_run = run.get("shot_total")
         self.query_one("#ui-timing", Static).update(
             f"{completed}/{total_run} | Elapsed {elapsed} | ETA {eta}"
         )
@@ -333,10 +350,11 @@ class OpsisApp(App[None]):
             warnings = item.get("qa_warnings") or ((item.get("qa_stats") or {}).get("warnings") if isinstance(item.get("qa_stats"), dict) else None) or []
             if warnings:
                 qa = "warn " + ", ".join(str(c) for c in warnings)
+        status = item.get("assemble_status") or item.get("status")
         return (
             shown,
             _plain(item.get("section")),
-            _plain(item.get("status")),
+            _plain(status),
             clip,
             render,
             f"{attempt} / {seed}",
@@ -398,8 +416,16 @@ class OpsisApp(App[None]):
     def _refresh_status(self) -> None:
         if self._status_message:
             text = self._status_message
+        elif self.controller.running and (self.controller.state.get("active_step") == "assemble" or self.controller._step == "assemble"):
+            text = str((self.controller.state.get("run") or {}).get("message") or "Assembling…")
         elif not self.controller.running:
-            text = IDLE_HINT
+            if (
+                self.controller.state.get("active_step") == "assemble"
+                and self.controller.assemble_idle
+            ):
+                text = self.controller.assemble_idle
+            else:
+                text = IDLE_HINT
         else:
             text = ""
         self.query_one("#ui-message", Static).update(text)
@@ -526,6 +552,9 @@ class OpsisApp(App[None]):
             self._set_status(str(exc))
             return
         self._status_message = None
+        self.controller.assemble_banner = None
+        self.controller.assemble_idle = None
+        self.controller.assemble_error = None
         self._last_log_len = 0
         self.query_one("#ui-log", RichLog).clear()
         self.refresh_view()

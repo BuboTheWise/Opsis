@@ -54,7 +54,7 @@ opsis tui requires the optional Textual dependency. Install it from the Opsis ch
 3. Review `keyframes/contact-sheet.jpg`. Fix bad stills before spending GPU time on video.
 4. Press `3` to open **Produce**, then `s` to start or resume the video render.
 5. Watch the health line. If the yellow banner says consecutive shots failed the same way, press `x`, then `y`, and inspect the failed shots.
-6. When the shots look right, press `4`, then `s`, to assemble `final.mp4`.
+6. When the shots look right, press `4`, then `s`, to assemble `final.mp4`. Watch the status line until it says assemble is complete.
 7. Press `?` at any time for the on-screen cheat sheet. Press `q` to leave the dashboard.
 
 While the dashboard is idle, the status line reads:
@@ -70,7 +70,7 @@ Idle — press s to start/resume this step, 1-4 to switch steps, ? for help
 | `1` | Plan | Nothing to render. Create or edit `shots.json` with `opsis storyboard` before opening the dashboard. |
 | `2` | Keyframes | Generate missing scene stills into `keyframes/`. Existing stills are kept. |
 | `3` | Produce | Start a video render, or resume one that already has a `manifest.json`. Passing clips are reused. |
-| `4` | Assemble | Build `final.mp4` from the clips already in the output folder. |
+| `4` | Assemble | Build `final.mp4` from the clips already in the output folder. The soundtrack comes from `--audio`, or from the storyboard `audio` / `source.path` when `--audio` was not given. |
 
 A typical first production:
 
@@ -78,7 +78,32 @@ A typical first production:
 opsis tui shots.json --out-dir renders --backend wangp-cli --audio track.mp3 --quality draft
 ```
 
-Then: `2`, `s`, wait, `3`, `s`, wait, `4`, `s`.
+Then: `2`, `s`, wait, `3`, `s`, wait, `4`, `s`, wait until the assemble banner appears.
+
+## Step 4 — Assemble
+
+Press `4`, then `s`. Assemble is running when the status line shows progress such as:
+
+```text
+Assembling 17/46 (37%) · retiming shot-017 · ETA 1m 10s
+```
+
+Each shot row's **Status** changes to `assembling` while that clip is retimed, then `assembled`. The **QA** column keeps the produce result, including warnings. Rows update in place, so the table does not jump or lose your scroll position.
+
+Later phases appear on the same status line: `concatenating`, `muxing audio`, `stripping metadata`, and `verifying final.mp4`.
+
+You know assemble finished when a green banner appears:
+
+```text
+Assemble complete: renders/final.mp4 · 5:42 · 312 MB · audio muxed
+Probe ok: duration 5:42 (storyboard 5:42) · audio stream present
+```
+
+The idle line then says the file exists and how to play it, for example `renders/final.mp4 exists — play with: ffplay renders/final.mp4`.
+
+If the storyboard declares audio and that file cannot be found, assemble fails instead of writing a silent video. Pass `--audio` when opening the dashboard, or fix the storyboard path. A silent export is allowed only with `opsis assemble --no-audio`.
+
+If assemble fails, the banner names the failing phase and shows the ffmpeg error tail. `final.mp4` is written only after the probe check succeeds, so a crash cannot leave a partial `final.mp4`.
 
 You cannot switch steps while a job is running. Detach with `q` or stop with `x` first.
 
