@@ -9,6 +9,9 @@ from typing import Any
 STORYBOARD_SCHEMA = "opsis-storyboard/1"
 JOB_SCHEMA = "opsis-job/1"
 MANIFEST_SCHEMA = "opsis-manifest/1"
+PROPS_SCHEMA = "opsis-props/2"
+PROP_ID_RE = r"^[a-z0-9][a-z0-9-]*$"
+PROP_TIERS = {"hero", "supporting", "background"}
 
 ALLOWED_MODES = {"t2v", "i2v", "s2v"}
 ALLOWED_BACKENDS = {"mock", "wangp-cli", "wangp-mcp", "comfyui"}
@@ -167,6 +170,179 @@ def validate_storyboard(doc: Any) -> dict[str, Any]:
     if errors:
         raise SchemaError(errors)
     return doc
+
+
+def _normalize_canonical_ref(item: Any, *, prop_id: str, errors: list[str]) -> dict[str, Any] | None:
+    if isinstance(item, str) and item.strip():
+        return {"path": item.strip()}
+    if isinstance(item, dict):
+        path = item.get("path")
+        if not isinstance(path, str) or not path.strip():
+            errors.append(f"prop {prop_id} canonical_refs entries need a non-empty path")
+            return None
+        ref = {"path": path.strip()}
+        angle = item.get("angle")
+        if angle is not None:
+            if not isinstance(angle, str) or not angle.strip():
+                errors.append(f"prop {prop_id} canonical_refs angle must be a non-empty string")
+            else:
+                ref["angle"] = angle.strip()
+        return ref
+    errors.append(f"prop {prop_id} canonical_refs items must be a path string or an object with path")
+    return None
+
+
+def validate_props_bible(doc: Any) -> dict[str, Any]:
+    """Validate an opsis-props/2 bible and return a normalized copy."""
+    import re
+
+    errors: list[str] = []
+    if not isinstance(doc, dict):
+        raise SchemaError(["props bible must be a JSON object"])
+    if doc.get("schema") != PROPS_SCHEMA:
+        errors.append(f"schema must be {PROPS_SCHEMA}")
+    props = doc.get("props")
+    if not isinstance(props, dict):
+        errors.append("props must be an object keyed by prop id")
+        raise SchemaError(errors)
+    normalized_props: dict[str, Any] = {}
+    id_re = re.compile(PROP_ID_RE)
+    for prop_id, entry in props.items():
+        if not isinstance(prop_id, str) or not id_re.fullmatch(prop_id):
+            errors.append(f"prop id {prop_id!r} must match {PROP_ID_RE}")
+            continue
+        if not isinstance(entry, dict):
+            errors.append(f"prop {prop_id} must be an object")
+            continue
+        name = entry.get("name")
+        if not isinstance(name, str) or not name.strip():
+            errors.append(f"prop {prop_id} name must be a non-empty string")
+        tier = entry.get("tier")
+        if tier not in PROP_TIERS:
+            errors.append(f"prop {prop_id} tier must be one of {sorted(PROP_TIERS)}")
+        refs_raw = entry.get("canonical_refs")
+        refs: list[dict[str, Any]] = []
+        if not isinstance(refs_raw, list) or not refs_raw:
+            errors.append(f"prop {prop_id} canonical_refs must be a non-empty list")
+        else:
+            for item in refs_raw:
+                ref = _normalize_canonical_ref(item, prop_id=prop_id, errors=errors)
+                if ref is not None:
+                    refs.append(ref)
+        states_out: dict[str, Any] = {}
+        states = entry.get("states")
+        if states is not None:
+            if not isinstance(states, dict):
+                errors.append(f"prop {prop_id} states must be an object")
+            else:
+                ref_keys = {ref["path"] for ref in refs}
+                ref_keys.update(ref["angle"] for ref in refs if ref.get("angle"))
+                for state_name, state in states.items():
+                    if not isinstance(state_name, str) or not state_name.strip():
+                        errors.append(f"prop {prop_id} state names must be non-empty strings")
+                        continue
+                    if not isinstance(state, dict):
+                        errors.append(f"prop {prop_id} state {state_name} must be an object")
+                        continue
+                    cleaned: dict[str, Any] = {}
+                    for key in ("prompt", "grip", "negative_prompt", "ref_key"):
+                        if key not in state or state.get(key) is None:
+                            continue
+                        value = state.get(key)
+                        if not isinstance(value, str):
+                            errors.append(f"prop {prop_id} state {state_name} {key} must be a string")
+                            continue
+                        cleaned[key] = value
+                    ref_key = cleaned.get("ref_key")
+                    if ref_key and ref_key not in ref_keys:
+                        errors.append(
+                            f"prop {prop_id} state {state_name} ref_key {ref_key!r} "
+                            "matches no canonical_refs angle or path"
+                        )
+                    states_out[state_name] = cleaned
+        scale = entry.get("scale_anchor")
+        scale_out = None
+        if scale is not None:
+            if not isinstance(scale, dict):
+                errors.append(f"prop {prop_id} scale_anchor must be an object")
+            else:
+                if scale.get("ref") != "adult_hand_width":
+                    errors.append(f"prop {prop_id} scale_anchor.ref must be adult_hand_width")
+                ratio = scale.get("ratio")
+                if not isinstance(ratio, (int, float)) or isinstance(ratio, bool) or float(ratio) <= 0:
+                    errors.append(f"prop {prop_id} scale_anchor.ratio must be a positive number")
+                else:
+                    scale_out = {"ref": "adult_hand_width", "ratio": float(ratio)}
+        labels = entry.get("detect_labels")
+        labels_out = None
+        if labels is not None:
+            if not isinstance(labels, list) or not all(isinstance(x, str) and x.strip() for x in labels):
+                errors.append(f"prop {prop_id} detect_labels must be a list of non-empty strings")
+            else:
+                labels_out = [str(x).strip() for x in labels]
+        normalized = {
+            "name": name.strip() if isinstance(name, str) else name,
+            "tier": tier,
+            "canonical_refs": refs,
+        }
+        if states_out:
+            normalized["states"] = states_out
+        if scale_out:
+            normalized["scale_anchor"] = scale_out
+        if labels_out is not None:
+            normalized["detect_labels"] = labels_out
+        for key, value in entry.items():
+            if key not in normalized and key not in {"name", "tier", "canonical_refs", "states", "scale_anchor", "detect_labels"}:
+                normalized[key] = value
+        normalized_props[prop_id] = normalized
+    if errors:
+        raise SchemaError(errors)
+    out = dict(doc)
+    out["schema"] = PROPS_SCHEMA
+    out["props"] = normalized_props
+    return out
+
+
+def load_props_bible_doc(doc: Any) -> tuple[dict[str, Any], list[str]]:
+    """Return a normalized props bible and any deprecation warnings."""
+    if not isinstance(doc, dict):
+        raise SchemaError(["props bible must be a JSON object"])
+    if doc.get("schema") == PROPS_SCHEMA:
+        return validate_props_bible(doc), []
+    props = doc.get("props")
+    if props is None:
+        props = {}
+    if not isinstance(props, dict):
+        raise SchemaError(["legacy props bible props must be an object keyed by prop id"])
+    normalized: dict[str, Any] = {}
+    for prop_id, entry in props.items():
+        if not isinstance(entry, dict):
+            entry = {}
+        name = entry.get("name") if isinstance(entry.get("name"), str) and entry.get("name").strip() else str(prop_id)
+        refs: list[dict[str, Any]] = []
+        image = entry.get("reference_image")
+        if isinstance(image, str) and image.strip():
+            refs.append({"path": image.strip()})
+        state: dict[str, Any] = {}
+        prompt = entry.get("prompt") or entry.get("short_prompt")
+        if isinstance(prompt, str) and prompt.strip():
+            state["prompt"] = prompt
+        if isinstance(entry.get("grip"), str) and entry.get("grip").strip():
+            state["grip"] = entry["grip"]
+        if isinstance(entry.get("negative_prompt"), str) and entry.get("negative_prompt").strip():
+            state["negative_prompt"] = entry["negative_prompt"]
+        item = {
+            "name": name,
+            "tier": "supporting",
+            "canonical_refs": refs,
+        }
+        if state:
+            item["states"] = {"default": state}
+        normalized[str(prop_id)] = item
+    out = dict(doc)
+    out["schema"] = PROPS_SCHEMA
+    out["props"] = normalized
+    return out, ["props bible uses the legacy format; convert it to opsis-props/2"]
 
 
 def validate_job(doc: Any) -> dict[str, Any]:
