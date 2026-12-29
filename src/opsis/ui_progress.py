@@ -84,6 +84,7 @@ def health_counts(state: dict[str, Any], *, max_attempts: int = 3) -> dict[str, 
         "active": 0,
         "pending": 0,
         "skipped": 0,
+        "stale": 0,
         "total": 0,
     }
     for item in state.get("items") or []:
@@ -94,6 +95,9 @@ def health_counts(state: dict[str, Any], *, max_attempts: int = 3) -> dict[str, 
             counts["passed"] += 1
         elif status == "reused":
             counts["skipped"] += 1
+        elif status == "stale":
+            counts["stale"] += 1
+            counts["pending"] += 1
         elif status == "failed":
             counts["failed"] += 1
         elif status == "running":

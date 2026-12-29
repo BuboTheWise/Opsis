@@ -23,6 +23,15 @@ JOB_NAME = ".tui-job.json"
 LOG_NAME = ".tui-job.log"
 
 
+def _opening_step(config: dict[str, Any]) -> str:
+    from opsis.staleness import opening_step
+
+    key = load_state(config["input"], config["out_dir"], step="keyframes", profile=config.get("profile"), backend=config.get("backend"))
+    produce = load_state(config["input"], config["out_dir"], step="produce", profile=config.get("profile"), backend=config.get("backend"))
+    assemble = next((step.get("status") for step in produce.get("steps") or [] if step.get("id") == "assemble"), "queued")
+    return opening_step(list(key.get("items") or []), list(produce.get("items") or []), str(assemble or "queued"))
+
+
 def _project_dir(config: dict[str, Any]) -> Path:
     source = Path(config["input"]).resolve()
     try:
@@ -288,6 +297,7 @@ class Controller:
         self.state = load_state(
             config["input"],
             config["out_dir"],
+            step=_opening_step(config),
             profile=config.get("profile"),
             backend=config.get("backend"),
         )
@@ -312,7 +322,19 @@ class Controller:
         self._step = self.state.get("active_step")
         self._cancel_requested = False
         self.job: dict[str, Any] | None = None
-        self.reattach()
+        if self.reattach():
+            command = " ".join(str(part) for part in (self.job or {}).get("command") or [])
+            step = "produce"
+            if " keyframes " in f" {command} " or command.endswith(" keyframes") or "keyframes" in command:
+                step = "keyframes"
+            elif "assemble" in command:
+                step = "assemble"
+            elif "prop-pilot" in command:
+                step = str(self.state.get("active_step") or "produce")
+            try:
+                self.select_step(step)
+            except ValueError:
+                pass
 
     def worker_status(self) -> dict[str, Any]:
         job = self.job or _read_job(job_path(self.config)) or {}

@@ -28,6 +28,14 @@ from opsis.ui_progress import (
 
 IDLE_HINT = "Idle — press s to start/resume this step, 1-4 to switch steps, ? for help"
 
+
+STEP_LABELS = {
+    "storyboard": "Step 1 Plan",
+    "keyframes": "Step 2 Keyframes",
+    "produce": "Step 3 Produce",
+    "assemble": "Step 4 Assemble",
+}
+
 HELP_TEXT = """Opsis dashboard help
 
 Workflow
@@ -37,7 +45,7 @@ Workflow
   4 Assemble    s builds final.mp4 from existing clips
 
 Keys
-  s          Start / resume this step
+  s          Start / resume this step only. It never chains through all four steps.
   q Ctrl+C   Detach safely (render keeps running)
   x          Stop the job (asks y/n)
   Space      Mark or unmark the highlighted shot
@@ -53,6 +61,34 @@ Keys
   1-4        Switch steps
   ? / Esc    Close this help
 """
+
+
+def _rough_eta(state: dict[str, Any], count: int) -> str:
+    walls = []
+    for item in state.get("items") or []:
+        value = item.get("render_s")
+        if isinstance(value, (int, float)) and value > 0:
+            walls.append(float(value))
+    if not walls or count <= 0:
+        return "unknown"
+    seconds = (sum(walls) / len(walls)) * count
+    return format_eta(seconds)
+
+
+def _step_status(state: dict[str, Any]) -> str:
+    step = str(state.get("active_step") or "")
+    label = STEP_LABELS.get(step, step)
+    items = list(state.get("items") or [])
+    pending = sum(1 for item in items if item.get("status") not in {"passed", "reused"})
+    if step == "produce":
+        action = f"s starts video for {pending} pending shots"
+    elif step == "keyframes":
+        action = f"s starts stills for {pending} pending shots"
+    elif step == "assemble":
+        action = "s builds final.mp4 from the clips already rendered"
+    else:
+        action = "s does not start a render on this step"
+    return f"You are on {label}. {action}."
 
 
 def _plain(value: Any) -> str:
@@ -123,6 +159,27 @@ class PilotModal(ModalScreen[bool]):
 
     def action_no(self) -> None:
         self.dismiss(False)
+
+
+class StartModal(ModalScreen[bool]):
+    """Confirm a long start. y confirms; any other key cancels."""
+
+    BINDINGS = [Binding("y", "yes", "Start")]
+
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self._text = text
+
+    def compose(self) -> ComposeResult:
+        yield Static(self._text, id="ui-start")
+
+    def action_yes(self) -> None:
+        self.dismiss(True)
+
+    def on_key(self, event) -> None:  # noqa: ANN001
+        if event.key != "y":
+            event.stop()
+            self.dismiss(False)
 
 
 class ConfirmModal(ModalScreen[bool]):
@@ -315,16 +372,18 @@ class OpsisApp(App[None]):
         state = self.controller.state
         project = state.get("project") or {}
         options = state.get("options") or {}
+        active = str(state.get("active_step") or "")
         header = (
             f"Opsis | {_plain(project.get('name'))} | Profile: {_plain(project.get('hardware_profile'))} | "
-            f"{_plain(options.get('backend'))} {_plain(options.get('quality'))}"
+            f"{_plain(options.get('backend'))} {_plain(options.get('quality'))} | "
+            f"[bold reverse] {STEP_LABELS.get(active, active)} [/]"
         )
         self.query_one("#ui-header", Static).update(header)
         parts = []
         for step in state.get("steps") or []:
             label = f"Step {step.get('number')} {step.get('label')} [{step.get('status')}]"
             if step.get("id") == state.get("active_step"):
-                label = f">{label}<"
+                label = f"[bold reverse]>{label}<[/]"
             parts.append(label)
         self.query_one("#ui-steps", Static).update(" -> ".join(parts))
 
@@ -340,7 +399,7 @@ class OpsisApp(App[None]):
                 worker_txt += " detached"
         health = (
             f"Passed {counts['passed']}  Failed {counts['failed']}  Retrying {counts['retrying']}  "
-            f"Active {counts['active']}  Pending {counts['pending']}  Skipped {counts['skipped']}  "
+            f"Active {counts['active']}  Pending {counts['pending']}  Stale {counts['stale']}  Skipped {counts['skipped']}  "
             f"{counts['percent']}%  Elapsed {elapsed}  ETA {eta}  Worker {worker_txt}"
         )
         self.query_one("#ui-health", Static).update(health)
@@ -472,7 +531,7 @@ class OpsisApp(App[None]):
             ):
                 text = self.controller.assemble_idle
             else:
-                text = IDLE_HINT
+                text = _step_status(self.controller.state)
         else:
             text = ""
         self.query_one("#ui-message", Static).update(text)
@@ -577,6 +636,17 @@ class OpsisApp(App[None]):
         self.refresh_view()
 
     def action_start_step(self) -> None:
+        plan = self._start_plan()
+        if plan is not None:
+            def _confirmed(confirm: bool | None) -> None:
+                if confirm:
+                    self._start_after_confirm()
+
+            self.push_screen(StartModal(plan), _confirmed)
+            return
+        self._start_after_confirm()
+
+    def _start_after_confirm(self) -> None:
         if self._needs_pilot_prompt():
             def _done(confirm: bool | None) -> None:
                 if confirm:
@@ -587,6 +657,26 @@ class OpsisApp(App[None]):
             self.push_screen(PilotModal(), _done)
             return
         self._launch("start")
+
+    def _start_plan(self) -> str | None:
+        step = str(self.controller.state.get("active_step") or "")
+        items = list(self.controller.state.get("items") or [])
+        pending = [
+            item for item in items
+            if item.get("status") in {"queued", "failed", "stale", None}
+        ]
+        if step == "produce":
+            count = len(pending) or len(items)
+        elif step == "keyframes" and len(pending) > 3:
+            count = len(pending)
+        else:
+            return None
+        label = STEP_LABELS.get(step, step)
+        eta = _rough_eta(self.controller.state, count)
+        return (
+            f"{label}: {count} shots. Rough ETA {eta}. "
+            "Press y to start. Any other key cancels."
+        )
 
     def _needs_pilot_prompt(self) -> bool:
         step = str(self.controller.state.get("active_step") or "")

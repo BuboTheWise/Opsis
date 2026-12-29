@@ -490,6 +490,19 @@ def _produce_locked(
             )
             if resume:
                 if clip is not None and clip_status == "passed":
+                    from opsis.staleness import clip_is_stale
+
+                    selected = (previous.get("selected_clips") or {}).get(sid)
+                    record = selected if isinstance(selected, dict) else None
+                    if record is not None and clip_is_stale(
+                        lookup,
+                        board,
+                        record,
+                        storyboard_dir=board_path.resolve().parent,
+                        quality=quality,
+                    ):
+                        render_ids.append(sid)
+                        continue
                     reused[sid] = (clip, clip_status)
                     if scene and scene["chained"]:
                         for member in scene["shot_ids"]:
@@ -636,10 +649,17 @@ def _produce_locked(
                     if a.get("shot_id") == sid and a.get("output") and (out / str(a["output"])).is_file():
                         clip = out / str(a["output"])
                         break
+            from opsis.provenance import sha256_file
+            from opsis.staleness import keyframe_path, motion_input_hash
+
+            image = keyframe_path(board_path.resolve().parent, sid)
+            shot = next(item for item in render_board["shots"] if str(item["id"]) == sid)
             records[sid] = {
                 "output": safe_relpath(clip, out) if clip is not None else None,
                 "status": "passed" if clip is not None and sid not in failed_shots else ("failed" if clip is not None else "missing"),
                 "sha256": cached_hash(clip) if clip is not None and Path(clip).is_file() else None,
+                "keyframe_sha256": sha256_file(image) if image.is_file() else None,
+                "motion_hash": motion_input_hash(shot, quality=quality),
             }
         return records
 

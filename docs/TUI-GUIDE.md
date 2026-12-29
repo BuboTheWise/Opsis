@@ -49,18 +49,18 @@ opsis tui requires the optional Textual dependency. Install it from the Opsis ch
 
 ## I just opened it — what do I press?
 
-1. Look at the numbered steps at the top. Step 1 **Plan** is already done if `shots.json` loaded.
-2. Press `2` to open **Keyframes**, then `s` to generate missing stills.
+1. Look at the numbered steps at the top. The active step is bold and inverted. The status line names it, for example `You are on Step 2 Keyframes. s starts stills for 4 pending shots.`
+2. The dashboard opens on Step 2 when any keyframe is missing or stale. Otherwise it opens on the first incomplete step. Press `s` to generate missing and stale stills. If that would generate more than 3 stills, press `y` to confirm. Any other key cancels.
 3. Review `keyframes/contact-sheet.jpg`. Fix bad stills before spending GPU time on video.
-4. Press `3` to open **Produce**, then `s` to start or resume the video render.
+4. Press `3` to open **Produce**, then `s`. A confirm modal shows the step, the shot count, and a rough ETA. Press `y` to start. Any other key cancels. A clip is stale when its keyframe file or motion prompt changed; `s` re-renders stale clips and keeps passing clips that are still current.
 5. Watch the health line. If the yellow banner says consecutive shots failed the same way, press `x`, then `y`, and inspect the failed shots.
 6. When the shots look right, press `4`, then `s`, to assemble `final.mp4`. Watch the status line until it says assemble is complete.
 7. Press `?` at any time for the on-screen cheat sheet. Press `q` to leave the dashboard.
 
-While the dashboard is idle, the status line reads:
+While the dashboard is idle, the status line names the active step and what `s` will do, for example:
 
 ```text
-Idle — press s to start/resume this step, 1-4 to switch steps, ? for help
+You are on Step 2 Keyframes. s starts stills for 4 pending shots.
 ```
 
 ## The four steps
@@ -114,7 +114,7 @@ Press `?` in the dashboard to open this list. Press `Esc` or `?` again to close 
 | Key | Action |
 |---|---|
 | `1` `2` `3` `4` | Switch to Plan, Keyframes, Produce, or Assemble |
-| `s` | Start or resume the current step |
+| `s` | Start or resume the current step only. It never chains through all four steps. Produce always asks for `y`. Keyframes asks when more than 3 stills would be generated. |
 | `q` or `Ctrl+C` | Detach safely. The dashboard closes; a running render keeps going |
 | `x` | Stop the running job. Asks you to confirm with `y` (stop) or `n` (keep running) |
 | `Space` | Mark or unmark the highlighted shot (a `*` appears on its id) |
@@ -165,7 +165,7 @@ Passed 12  Failed 1  Retrying 1  Active 1  Pending 30  Skipped 2  33%  Elapsed 1
 |---|---|
 | **ID** | Shot id. A `*` prefix means the shot is marked for re-roll. A chained scene is one row named by its first shot. |
 | **Section** | Storyboard mode, usually `i2v`, `t2v`, or `s2v`. |
-| **Status** | `queued`, `running`, `passed`, `failed`, or `reused`. A chained scene adds segment progress, for example `running seg 2/3`. Clip E/M uses the combined scene duration. |
+| **Status** | `queued`, `running`, `passed`, `failed`, `reused`, or `stale`. A stale still or clip no longer matches the current storyboard inputs. A chained scene adds segment progress, for example `running seg 2/3`. Clip E/M uses the combined scene duration. |
 | **Clip E/M** | Expected storyboard clip length vs measured length of the rendered clip, for example `6.94s / 6.94s`. For a chained scene the expected length is the combined slot, and the measured length is the joined clip, not the first window. Before a clip exists the measured side is `--`. A trailing `!` means the measured length differs from expected by more than the QA duration tolerance (0.45s). |
 | **Render** | Wall-clock GPU time for that shot, including every retry. `--` while queued, a live elapsed value such as `4m 12s` while running, `11m 14s` when finished, and `reused` when the clip was kept from an earlier pass. |
 | **Try/Seed** | Attempt number and seed, for example `2 / 1000`. |

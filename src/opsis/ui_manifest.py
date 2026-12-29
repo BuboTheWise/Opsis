@@ -286,6 +286,10 @@ def load_state(
 ) -> dict[str, Any]:
     source = Path(input_path)
     board, storyboard_path, job = _load_input(source)
+    from opsis.storyboard import prepare_board
+
+    board, _persona_report = prepare_board(board, storyboard_dir=storyboard_path.parent)
+    shots_by_id = {str(shot["id"]): shot for shot in board["shots"]}
     project_dir = storyboard_path.parent
     renders = Path(out_dir).resolve() if out_dir is not None else (project_dir / "renders")
     warnings: list[str] = []
@@ -433,6 +437,21 @@ def load_state(
                 item["status"] = "queued"
                 item["artifact"] = None
                 warnings.append(f"{sid} artifact is missing on disk")
+        shot = shots_by_id.get(sid) or {}
+        if view_keyframes and item["status"] in {"passed", "reused"}:
+            from opsis.staleness import keyframe_is_stale
+
+            image = project_dir / "keyframes" / f"{sid}.png"
+            if keyframe_is_stale(shot, board, key_rec if isinstance(key_rec, dict) else None, image):
+                item["status"] = "stale"
+        elif not view_keyframes and item["status"] in {"passed", "reused"}:
+            from opsis.staleness import clip_is_stale
+
+            selected = ((render_manifest or {}).get("selected_clips") or {}).get(sid)
+            record = selected if isinstance(selected, dict) else None
+            quality = (render_manifest or {}).get("quality")
+            if clip_is_stale(shot, board, record, storyboard_dir=project_dir, quality=quality if isinstance(quality, str) else None):
+                item["status"] = "stale"
         items.append(item)
 
     key_items = items if view_keyframes else [
@@ -452,6 +471,13 @@ def load_state(
                     item["status"] = "reused" if sid in skipped else "passed"
                 elif rec.get("status") == "failed":
                     item["status"] = "failed"
+            if item["status"] in {"passed", "reused"}:
+                from opsis.staleness import keyframe_is_stale
+
+                image = project_dir / "keyframes" / f"{sid}.png"
+                shot = shots_by_id.get(sid) or {}
+                if keyframe_is_stale(shot, board, rec if isinstance(rec, dict) else None, image):
+                    item["status"] = "stale"
             key_items.append(item)
 
     produce_items = items if not view_keyframes else []
@@ -466,6 +492,19 @@ def load_state(
                     item["status"] = "passed"
                 elif selected.get("status") == "failed":
                     item["status"] = "failed"
+            if item["status"] == "passed":
+                from opsis.staleness import clip_is_stale
+
+                shot = shots_by_id.get(sid) or {}
+                quality = (render_manifest or {}).get("quality")
+                if clip_is_stale(
+                    shot,
+                    board,
+                    selected if isinstance(selected, dict) else None,
+                    storyboard_dir=project_dir,
+                    quality=quality if isinstance(quality, str) else None,
+                ):
+                    item["status"] = "stale"
             produce_items.append(item)
 
     active_manifest = key_manifest if view_keyframes else render_manifest
