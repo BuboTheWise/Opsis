@@ -78,6 +78,10 @@ A props bible is a JSON object with `"schema": "opsis-props/2"` and a `props` ob
 - `ComfyUIApiBackend` posts a workflow to ComfyUI `/prompt`.
 - `MockVideoBackend` writes deterministic MP4 clips with ffmpeg for tests.
 
+## Craft stats
+
+`opsis craft-stats shots.json` reads a storyboard and prints framing mix, camera-motion mix, the share of shots whose main subject is hands, median shot length, cuts that miss the beat grid, and anchor-set returns. Declared `framing`, `camera_motion`, `setting`, and `anchor_set` fields win; otherwise the command classifies prompt text. `--anchor-set` overrides the anchor label. `--json` emits the full report. The command does not render clips.
+
 ## QA
 
 `opsis qa` uses ffprobe for stream, duration, resolution, and fps, and decodes small grayscale frames for:
