@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opsis"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local-first AI video studio and WanGP/Wan 2.2 orchestrator for 24 GB GPUs"
 readme = "README.md"
 license = { text = "MIT" }

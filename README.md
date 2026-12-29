@@ -42,7 +42,7 @@ Details: [docs/AGENT-TESTS.md](docs/AGENT-TESTS.md).
 
 **Checking that a Hermes agent can drive the pipeline?** Read [agent-in-the-loop tests](docs/AGENT-TESTS.md).
 
-**Writing shots that include props?** Read the [prop capability limits](docs/PROP-LIMITS.md) before asking a local model to move, cover, or hand off a prop.
+**Writing shots that include props?** Read the [prop capability limits](docs/PROP-LIMITS.md) before asking a local model to move, cover, or hand off a prop. The [prop pilot](docs/PROP-PILOT.md) is the GPU measurement for the new prop pipeline.
 
 ## Quickstart
 
