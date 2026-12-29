@@ -69,29 +69,49 @@ def test_headset_and_single_persona_rules(tmp_path: Path) -> None:
         assert phrase in neg
 
 
-def test_prop_handoff_and_knife_and_grip(tmp_path: Path) -> None:
+def test_prop_handoff_and_bible_prop_and_grip(tmp_path: Path) -> None:
+    refs = tmp_path / "props" / "references"
+    refs.mkdir(parents=True)
+    (refs / "knife-side.png").write_bytes(b"knife")
+    (tmp_path / "props" / "props.json").write_text(json.dumps({
+        "schema": "opsis-props/2",
+        "props": {
+            "fixed-blade-knife": {
+                "name": "fixed-blade knife",
+                "tier": "hero",
+                "canonical_refs": [{"path": "references/knife-side.png", "angle": "side"}],
+                "states": {
+                    "worn": {
+                        "prompt": "a single sheathed knife worn horizontally",
+                        "grip": "wears the knife on the belt",
+                        "ref_key": "side",
+                        "negative_prompt": "multiple blades",
+                    }
+                },
+            }
+        },
+    }), encoding="utf-8")
     board = _board({
-        "uses_knife": True,
-        "knife_visible": True,
-        "prop_images": ["props/references/claudia-machaira-crossdraw.jpg"],
-        "prop_handoff": {"giver": "Claudia", "receiver": "the neighbor", "prop": "a lit lantern"},
+        "props_bible": "props/props.json",
+        "props": [{"id": "fixed-blade-knife", "state": "worn"}],
+        "prop_handoff": {"giver": "the lead", "receiver": "the neighbor", "prop": "a lit lantern"},
         "prop_grips": "holds the iron by the handle",
-        "keyframe_prompt": "Claudia holds a soldering iron and a single sheathed knife worn horizontally",
+        "keyframe_prompt": "the lead holds a soldering iron",
         "background_extras": True,
     })
+    board["props_bible"] = "props/props.json"
     prepared, _ = prepare_board(board, storyboard_dir=tmp_path, persona="claudia")
     shot = prepared["shots"][0]
-    assert "Claudia gives a lit lantern to the neighbor, the neighbor keeps it" in shot["composed_prompt"]
+    assert "the lead gives a lit lantern to the neighbor, the neighbor keeps it" in shot["composed_prompt"]
     assert "a single sheathed knife worn horizontally" in shot["composed_prompt"]
     assert "holds the iron by the handle" in shot["composed_prompt"]
     assert "multiple blades" in shot["composed_negative_prompt"]
     assert "handing it back" in shot["composed_negative_prompt"]
     assert "morphing props" in shot["composed_negative_prompt"]
-    assert any("crossdraw" in str(p) for p in shot["prop_images"])
-    assert shot["prop_images"] == ["props/references/claudia-machaira-crossdraw.jpg"]
+    assert any("knife-side.png" in str(p) for p in shot["prop_images"])
 
 
-def test_knife_continuity_keeps_listed_prop_images(tmp_path: Path) -> None:
+def test_legacy_prop_flags_warn_and_keep_listed_images(tmp_path: Path) -> None:
     refs = tmp_path / "props" / "references"
     refs.mkdir(parents=True)
     (refs / "crossdraw-knife.jpg").write_bytes(b"knife")
@@ -106,6 +126,7 @@ def test_knife_continuity_keeps_listed_prop_images(tmp_path: Path) -> None:
     })
     prepared, _ = prepare_board(board, storyboard_dir=story, persona="claudia")
     assert prepared["shots"][0]["prop_images"] == listed
+    from opsis.continuity import lint_warnings
     from opsis.keyframes import resolve_prop_images
 
     found, missing = resolve_prop_images(prepared["shots"][0], story)
@@ -119,19 +140,25 @@ def test_knife_continuity_keeps_listed_prop_images(tmp_path: Path) -> None:
         )
     )
     assert lint_storyboard(board, storyboard_dir=story) == []
+    assert any("deprecated" in item for item in lint_warnings(board, storyboard_dir=story))
 
 
-def test_lint_fails_when_knife_prop_reference_is_missing(tmp_path: Path) -> None:
+def test_legacy_flags_do_not_invent_a_prop_reference(tmp_path: Path) -> None:
     board = _board({
         "uses_knife": True,
         "knife_visible": True,
         "knife_reference": "props/references/missing-crossdraw.jpg",
         "keyframe_prompt": "a single sheathed knife worn horizontally",
     })
-    errors = lint_storyboard(board, storyboard_dir=tmp_path)
-    assert any("prop reference image not found" in err for err in errors)
+    (tmp_path / "keyframes").mkdir()
+    (tmp_path / "keyframes" / "shot-001.png").write_bytes(
+        bytes.fromhex(
+            "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+            "0000000d4944415478da63fcffff3f0300050001a5f645400000000049454e44ae426082"
+        )
+    )
+    assert lint_storyboard(board, storyboard_dir=tmp_path) == []
     prepared, _ = prepare_board(board, storyboard_dir=tmp_path, persona="claudia")
-    # Render must not invent a hardcoded fallback path.
     assert not prepared["shots"][0].get("prop_images")
 
 
@@ -144,7 +171,7 @@ def test_lint_prescriptive_errors(tmp_path: Path) -> None:
     joined = "\n".join(errors)
     assert "must not describe singing" in joined
     assert "background_extras" in joined
-    assert "uses_knife" in joined
+    assert "uses_knife" not in joined
     path = tmp_path / "shots.json"
     path.write_text(json.dumps(board), encoding="utf-8")
     assert main(["lint", str(path), "--json"]) == 1

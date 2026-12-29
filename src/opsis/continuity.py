@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -13,10 +14,6 @@ SINGING_RE = re.compile(
 )
 MOUTH_MOVE_RE = re.compile(
     r"\b(mouth opens?|open mouth|lips part|mouth movement)\b",
-    re.IGNORECASE,
-)
-KNIFE_RE = re.compile(
-    r"\b(machaira|utility knife|fixed-blade|cross[- ]?draw|knife|blade|sheath)\b",
     re.IGNORECASE,
 )
 EXTRA_RE = re.compile(
@@ -32,9 +29,8 @@ HEADSET_NEGATIVES = (
 ONE_WOMAN = "only one woman"
 DUPLICATE_NEGATIVES = "twins, duplicate person, clone"
 HANDOFF_NEGATIVES = "handing it back, returning the prop, prop bouncing back"
-KNIFE_PHRASE = "a single sheathed knife worn horizontally"
-KNIFE_NEGATIVES = "multiple blades, starburst, belt buckle"
 PROP_MORPH_NEGATIVES = "morphing props, melting tools, extra tools, deformed grip"
+LEGACY_PROP_WARNING = "uses_knife/knife_visible/knife_reference are deprecated; declare the prop in shot.props"
 SINGING_NEGATIVES = "singing, open mouth, talking mouth, lip movement"
 
 
@@ -67,8 +63,8 @@ def shot_has_persona(shot: dict[str, Any], board: dict[str, Any]) -> bool:
     return bool(board.get("persona"))
 
 
-def knife_flagged(shot: dict[str, Any]) -> bool:
-    return bool(shot.get("uses_knife") or shot.get("knife_visible"))
+def _legacy_prop_flags(shot: dict[str, Any]) -> bool:
+    return bool(shot.get("uses_knife") or shot.get("knife_visible") or shot.get("knife_reference"))
 
 
 def _append_once(text: str, phrase: str) -> str:
@@ -138,9 +134,11 @@ def grip_phrases(shot: dict[str, Any], bible: dict[str, Any]) -> list[str]:
         name = str(entry.get("name") or "")
         if isinstance(grip, str) and grip.strip() and (name.lower() in text.lower() or str(entry.get("id") or "") in text):
             phrases.append(grip.strip())
-    # Common soldering-iron wording even when the bible has no iron entry.
-    if re.search(r"\bsoldering iron\b", text, re.IGNORECASE):
-        phrases.append("holds the iron by the handle")
+        states = entry.get("states") if isinstance(entry.get("states"), dict) else {}
+        for state in states.values():
+            state_grip = state.get("grip") if isinstance(state, dict) else None
+            if isinstance(state_grip, str) and state_grip.strip() and name.lower() in text.lower():
+                phrases.append(state_grip.strip())
     # Unique, stable order.
     out: list[str] = []
     for phrase in phrases:
@@ -189,22 +187,63 @@ def apply_continuity_to_shot(
             composed = _append_once(composed, phrase)
             key_composed = _append_once(key_composed, phrase)
 
-    if knife_flagged(shot):
-        composed = _append_once(composed, KNIFE_PHRASE)
-        key_composed = _append_once(key_composed, KNIFE_PHRASE)
-        props = shot.get("prop_images")
-        items = [props] if isinstance(props, str) else list(props or [])
-        # Keep any prop references the shot already lists. Never inject a
-        # hardcoded project-specific path; a missing knife ref is a lint error.
-        if not items:
-            ref = shot.get("knife_reference")
-            if isinstance(ref, str) and ref.strip():
-                from opsis.keyframes import resolve_storyboard_file, storyboard_base_dir
+    if _legacy_prop_flags(shot):
+        warnings.warn(
+            f"{shot.get('id')}: {LEGACY_PROP_WARNING}",
+            DeprecationWarning,
+            stacklevel=2,
+        )
 
-                base = storyboard_base_dir(shot, storyboard_dir)
-                if resolve_storyboard_file(ref.strip(), base) is not None:
-                    items.append(ref.strip())
-        if items:
+    declared = shot.get("props") if isinstance(shot.get("props"), list) else []
+    props_map = bible.get("props") if isinstance(bible.get("props"), dict) else {}
+    bible_dir = Path(str(bible.get("_bible_dir") or storyboard_dir or "."))
+    story_dir = Path(storyboard_dir) if storyboard_dir is not None else bible_dir
+    prop_negatives: list[str] = []
+    for item in declared:
+        if not isinstance(item, dict):
+            continue
+        prop = props_map.get(str(item.get("id") or ""))
+        if not isinstance(prop, dict):
+            continue
+        state_name = item.get("state") if isinstance(item.get("state"), str) else None
+        _active, state = _active_prop_state(prop, state_name)
+        state = state or {}
+        if isinstance(state.get("prompt"), str) and state["prompt"].strip():
+            composed = _append_once(composed, state["prompt"].strip())
+            key_composed = _append_once(key_composed, state["prompt"].strip())
+        if isinstance(state.get("grip"), str) and state["grip"].strip():
+            composed = _append_once(composed, state["grip"].strip())
+            key_composed = _append_once(key_composed, state["grip"].strip())
+        if isinstance(state.get("negative_prompt"), str) and state["negative_prompt"].strip():
+            prop_negatives.append(state["negative_prompt"].strip())
+        rel = _prop_reference_path(prop, state)
+        if not rel:
+            continue
+        ref_path = Path(rel)
+        resolved = ref_path if ref_path.is_absolute() else (bible_dir / ref_path)
+        try:
+            resolved = resolved.resolve()
+        except OSError:
+            continue
+        existing = shot.get("prop_images")
+        items = [existing] if isinstance(existing, str) else list(existing or [])
+        already = False
+        for listed in items:
+            listed_path = Path(str(listed))
+            candidate = listed_path if listed_path.is_absolute() else story_dir / listed_path
+            try:
+                if candidate.resolve() == resolved or Path(str(listed)).name == resolved.name:
+                    already = True
+                    break
+            except OSError:
+                if Path(str(listed)).name == resolved.name:
+                    already = True
+                    break
+        if not already:
+            try:
+                items.append(resolved.relative_to(story_dir.resolve()).as_posix())
+            except ValueError:
+                items.append(str(resolved))
             shot["prop_images"] = items
 
     for grip in grip_phrases(shot, bible):
@@ -228,8 +267,7 @@ def apply_continuity_to_shot(
         negatives.append(DUPLICATE_NEGATIVES)
     if isinstance(handoff, dict):
         negatives.append(HANDOFF_NEGATIVES)
-    if knife_flagged(shot):
-        negatives.append(KNIFE_NEGATIVES)
+    negatives.extend(prop_negatives)
     if not s2v:
         negatives.append(SINGING_NEGATIVES)
     from opsis.storyboard import merge_negative
@@ -240,6 +278,16 @@ def apply_continuity_to_shot(
 def apply_continuity(board: dict[str, Any], *, storyboard_dir: str | Path, personas: dict[str, Any] | None = None) -> dict[str, Any]:
     base = Path(storyboard_dir)
     bible = load_props_bible(board, base)
+    if bible:
+        from opsis.schema import load_props_bible_doc
+
+        try:
+            bible, _warnings = load_props_bible_doc(bible)
+        except Exception:
+            bible = {"props": {}}
+        bible_file = props_bible_path(board, base)
+        if bible_file is not None:
+            bible["_bible_dir"] = str(bible_file.resolve().parent)
     personas = personas or {}
     for shot in board.get("shots") or []:
         pname = shot.get("persona") if "persona" in shot else board.get("persona")
@@ -358,45 +406,12 @@ def lint_storyboard(board: dict[str, Any], *, storyboard_dir: str | Path | None 
                 f"{sid}: background extras are mentioned but background_extras is not true. "
                 "Set \"background_extras\": true only when extras are intentional."
             )
-        if KNIFE_RE.search(raw) and not knife_flagged(shot):
-            errors.append(
-                f"{sid}: knife/Machaira is mentioned but uses_knife/knife_visible is not set. "
-                "Mention the crossdraw knife only when the shot uses it or it is clearly visible, "
-                "and set uses_knife or knife_visible."
-            )
-        if knife_flagged(shot):
-            props = shot.get("prop_images") or []
-            items = [props] if isinstance(props, str) else list(props)
-            knife_ref = shot.get("knife_reference")
-            if isinstance(knife_ref, str) and knife_ref.strip() and knife_ref.strip() not in items:
-                items.append(knife_ref.strip())
-            if not items:
-                errors.append(
-                    f"{sid}: knife is visible or used; attach the crossdraw prop reference image "
-                    "and describe it as 'a single sheathed knife worn horizontally'."
-                )
-            else:
-                from opsis.keyframes import resolve_prop_images
-
-                _, missing = resolve_prop_images({"prop_images": items}, storyboard_dir)
-                if missing:
-                    errors.append(
-                        f"{sid}: prop reference image not found: {', '.join(missing)}; "
-                        "check prop_images relative to the storyboard directory"
-                    )
         handoff = shot.get("prop_handoff")
         if handoff is not None:
             if not isinstance(handoff, dict) or not all(str(handoff.get(k) or "").strip() for k in ("giver", "receiver", "prop")):
                 errors.append(
                     f"{sid}: prop_handoff must be an object with giver, receiver, and prop. "
                     "The prompt will read 'X gives Y to Z, Z keeps it'."
-                )
-        if re.search(r"\bsoldering iron\b", raw, re.IGNORECASE):
-            grips = grip_phrases(shot, bible)
-            if not any("handle" in g.lower() for g in grips):
-                errors.append(
-                    f"{sid}: soldering iron is present; add grip phrasing such as "
-                    "'holds the iron by the handle'."
                 )
         # Timeline checks stay in schema; lint adds continuity only.
     if storyboard_dir is not None:
@@ -418,3 +433,13 @@ def lint_storyboard(board: dict[str, Any], *, storyboard_dir: str | Path | None 
                 f"({prev.get('end_s')} -> {nxt.get('start_s')})."
             )
     return errors
+
+
+def lint_warnings(board: dict[str, Any], *, storyboard_dir: str | Path | None = None) -> list[str]:
+    """Deprecation warnings for legacy prop flags. These are not lint errors."""
+    del storyboard_dir
+    found: list[str] = []
+    for shot in board.get("shots") or []:
+        if isinstance(shot, dict) and _legacy_prop_flags(shot):
+            found.append(f"{shot.get('id')}: {LEGACY_PROP_WARNING}")
+    return found

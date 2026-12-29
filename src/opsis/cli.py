@@ -332,7 +332,7 @@ def _resolve_produce_inputs(args: argparse.Namespace) -> tuple[Path, str, int, P
 
 
 def cmd_lint(args: argparse.Namespace) -> int:
-    from opsis.continuity import lint_storyboard
+    from opsis.continuity import lint_storyboard, lint_warnings
 
     try:
         board = validate_storyboard(load_json(args.storyboard))
@@ -340,11 +340,20 @@ def cmd_lint(args: argparse.Namespace) -> int:
         payload = {"ok": False, "error": str(exc), "errors": [str(exc)], "next_actions": ["Pass a valid shots.json storyboard."]}
         _print(payload, True if args.json else False)
         return 2
-    errors = lint_storyboard(board, storyboard_dir=Path(args.storyboard).expanduser().resolve().parent)
+    storyboard_dir = Path(args.storyboard).expanduser().resolve().parent
+    errors = lint_storyboard(board, storyboard_dir=storyboard_dir)
+    warnings_found = lint_warnings(board, storyboard_dir=storyboard_dir)
+    lines = list(errors)
+    lines.extend(f"warning: {item}" for item in warnings_found)
+    if not lines:
+        text = "lint passed"
+    else:
+        text = "\n".join(lines)
     payload = {
         "ok": not errors,
         "errors": errors,
-        "text": "lint passed" if not errors else "\n".join(errors),
+        "warnings": warnings_found,
+        "text": text,
     }
     _print(payload, args.json)
     return 0 if not errors else 1

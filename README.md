@@ -426,7 +426,7 @@ Queue records use anonymous worker IDs and relative paths; they do not store hos
 | `opsis qa` | Checks one clip for black frames, frozen motion, flicker, duration, size, and fps |
 | `opsis qa-stats` | Recomputes QA stats for clips already on disk |
 | `opsis requalify` | Re-runs QA on failed shots already on disk and updates `manifest.json` when they now pass |
-| `opsis lint` | Check a storyboard for continuity errors (singing on non-s2v shots, headset, duplicate persona, prop handoff, knife, grip) before rendering |
+| `opsis lint` | Check a storyboard for continuity errors before rendering. Legacy prop flags are warnings. |
 | `opsis scene merge` | Join consecutive shots into one chained scene (`--shots 012,013`, optional `--dry-run`). `opsis scene list` prints chained scenes |
 | `opsis produce` | Closed-loop render, QA, retry, and assemble. Accepts `--profile`, `--gpu`, `--test [N]`, `--shots`, `--persona`, `--look`, `--burn-lyrics`, and `--quality draft\|fast\|final` |
 | `opsis tui` | Terminal health monitor for the pipeline. `--snapshot` prints `ui-state/1` JSON. Requires the optional `tui` extra |
