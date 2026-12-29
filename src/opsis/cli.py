@@ -977,6 +977,7 @@ def cmd_keyframes(args: argparse.Namespace) -> int:
                 ollama_url=args.ollama_url,
                 restore_ollama=not args.no_restore_ollama,
                 shard=args.shard,
+                prop_qa=False if args.no_prop_qa else (True if args.prop_qa else None),
             )
     except HardwareError as exc:
         _print({"ok": False, "error": str(exc), "next_actions": ["Run opsis profiles and pass a detected --gpu index."]}, args.json)
@@ -1377,6 +1378,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ollama-url")
     p.add_argument("--no-unload-ollama", action="store_true")
     p.add_argument("--no-restore-ollama", action="store_true")
+    p.add_argument("--prop-qa", action="store_true", help="Run prop QA on every shot that declares props")
+    p.add_argument("--no-prop-qa", action="store_true", help="Disable the prop QA keyframe gate")
     p.add_argument("--json", action="store_true")
     p.add_argument("--progress-jsonl", default=None, help="Write ui-event/1 NDJSON progress to this file")
     from opsis.distributed_cli import add_render_flags
