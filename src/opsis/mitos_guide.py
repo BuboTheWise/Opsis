@@ -12,25 +12,43 @@ from mitos.logs import WangpLogParser
 from mitos.remedies import Remedy, RemedyRegistry
 from mitos.steps import StepModel
 
+from opsis.staleness import opening_step
 from opsis.ui_manifest import load_state
 
 
 def _steps_from_disk(config: dict[str, Any]) -> StepModel:
     source = Path(config["input"])
-    out_dir = Path(config["out_dir"])
-    project = source.resolve().parent
     plan_done = source.is_file()
-    key_done = (project / "keyframes" / "manifest.json").is_file()
-    produce_done = (out_dir / "manifest.json").is_file()
-    assemble_done = (out_dir / "final.mp4").is_file()
-    rows = [
-        {"id": "storyboard", "number": 1, "label": "Plan", "status": "done" if plan_done else "pending", "needs_work": not plan_done},
-        {"id": "keyframes", "number": 2, "label": "Keyframes", "status": "done" if key_done else "pending", "needs_work": not key_done},
-        {"id": "produce", "number": 3, "label": "Produce", "status": "done" if produce_done else "pending", "needs_work": not produce_done},
-        {"id": "assemble", "number": 4, "label": "Assemble", "status": "done" if assemble_done else "pending", "needs_work": not assemble_done},
-    ]
+    opening = "storyboard" if not plan_done else "keyframes"
+    assemble_status = "queued"
+    try:
+        key = load_state(config["input"], config["out_dir"], step="keyframes")
+        produce = load_state(config["input"], config["out_dir"], step="produce")
+        assemble_status = str(
+            next((step.get("status") for step in produce.get("steps") or [] if step.get("id") == "assemble"), "queued")
+        )
+        if plan_done:
+            opening = opening_step(list(key.get("items") or []), list(produce.get("items") or []), assemble_status)
+    except Exception:
+        opening = "keyframes" if plan_done else "storyboard"
+    order = ["storyboard", "keyframes", "produce", "assemble"]
+    labels = {"storyboard": "Plan", "keyframes": "Keyframes", "produce": "Produce", "assemble": "Assemble"}
+    rows = []
+    for index, step_id in enumerate(order, start=1):
+        done = plan_done and order.index(step_id) < order.index(opening)
+        if step_id == "assemble" and assemble_status == "passed":
+            done = True
+        rows.append(
+            {
+                "id": step_id,
+                "number": index,
+                "label": labels[step_id],
+                "status": "done" if done else "pending",
+                "needs_work": not done,
+            }
+        )
     model = StepModel.from_iterable(rows)
-    model.open_on_first_needing_work()
+    model.select(opening if plan_done or opening == "storyboard" else "storyboard")
     return model
 
 
