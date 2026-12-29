@@ -101,7 +101,7 @@ def validate_storyboard(doc: Any) -> dict[str, Any]:
         label = sid or i
         if "persona" in shot and shot["persona"] is not None and not isinstance(shot["persona"], str):
             errors.append(f"shot {label} persona must be a string or null")
-        for key in ("look", "wardrobe", "keyframe", "keyframe_image", "negative_prompt", "lyric"):
+        for key in ("look", "wardrobe", "keyframe", "keyframe_image", "end_keyframe", "negative_prompt", "lyric"):
             if key in shot and shot[key] is not None and not isinstance(shot[key], str):
                 errors.append(f"shot {label} {key} must be a string")
         if "continue_from" in shot and shot["continue_from"] is not None and not isinstance(shot["continue_from"], str):
