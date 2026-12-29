@@ -145,6 +145,8 @@ def apply_continuity_to_shot(
     board: dict[str, Any],
     persona: dict[str, Any] | None,
     bible: dict[str, Any],
+    *,
+    storyboard_dir: str | Path | None = None,
 ) -> None:
     """Rewrite composed prompts and negatives in place."""
     s2v = shot_is_s2v(shot)
@@ -181,12 +183,20 @@ def apply_continuity_to_shot(
     if knife_flagged(shot):
         composed = _append_once(composed, KNIFE_PHRASE)
         key_composed = _append_once(key_composed, KNIFE_PHRASE)
-        ref = shot.get("knife_reference") or "props/references/claudia-machaira-crossdraw.jpg"
         props = shot.get("prop_images")
         items = [props] if isinstance(props, str) else list(props or [])
-        if ref not in items:
-            items.append(ref)
-        shot["prop_images"] = items
+        # Keep any prop references the shot already lists. Never inject a
+        # hardcoded project-specific path; a missing knife ref is a lint error.
+        if not items:
+            ref = shot.get("knife_reference")
+            if isinstance(ref, str) and ref.strip():
+                from opsis.keyframes import resolve_storyboard_file, storyboard_base_dir
+
+                base = storyboard_base_dir(shot, storyboard_dir)
+                if resolve_storyboard_file(ref.strip(), base) is not None:
+                    items.append(ref.strip())
+        if items:
+            shot["prop_images"] = items
 
     for grip in grip_phrases(shot, bible):
         composed = _append_once(composed, grip)
@@ -225,7 +235,13 @@ def apply_continuity(board: dict[str, Any], *, storyboard_dir: str | Path, perso
     for shot in board.get("shots") or []:
         pname = shot.get("persona") if "persona" in shot else board.get("persona")
         persona = personas.get(pname) if pname else None
-        apply_continuity_to_shot(shot, board, persona if isinstance(persona, dict) else None, bible)
+        apply_continuity_to_shot(
+            shot,
+            board,
+            persona if isinstance(persona, dict) else None,
+            bible,
+            storyboard_dir=base,
+        )
     return board
 
 
@@ -259,11 +275,23 @@ def lint_storyboard(board: dict[str, Any], *, storyboard_dir: str | Path | None 
         if knife_flagged(shot):
             props = shot.get("prop_images") or []
             items = [props] if isinstance(props, str) else list(props)
-            if not any("crossdraw" in str(p) or "machaira" in str(p).lower() for p in items):
+            knife_ref = shot.get("knife_reference")
+            if isinstance(knife_ref, str) and knife_ref.strip() and knife_ref.strip() not in items:
+                items.append(knife_ref.strip())
+            if not items:
                 errors.append(
                     f"{sid}: knife is visible or used; attach the crossdraw prop reference image "
                     "and describe it as 'a single sheathed knife worn horizontally'."
                 )
+            else:
+                from opsis.keyframes import resolve_prop_images
+
+                _, missing = resolve_prop_images({"prop_images": items}, storyboard_dir)
+                if missing:
+                    errors.append(
+                        f"{sid}: prop reference image not found: {', '.join(missing)}; "
+                        "check prop_images relative to the storyboard directory"
+                    )
         handoff = shot.get("prop_handoff")
         if handoff is not None:
             if not isinstance(handoff, dict) or not all(str(handoff.get(k) or "").strip() for k in ("giver", "receiver", "prop")):
