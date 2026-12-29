@@ -639,6 +639,251 @@ def missing_keyframe_error(storyboard: str | Path, missing: list[str]) -> dict[s
     }
 
 
+def _atomic_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
+    _atomic_bytes(path, (json.dumps(payload, indent=2) + "\n").encode("utf-8"))
+
+
+def _normalized_bible(board: dict[str, Any], storyboard_dir: Path) -> tuple[dict[str, Any], Path | None]:
+    from opsis.continuity import load_props_bible, props_bible_path
+    from opsis.schema import load_props_bible_doc
+
+    raw = load_props_bible(board, storyboard_dir)
+    bible_file = props_bible_path(board, storyboard_dir)
+    if not raw:
+        return {"props": {}}, bible_file
+    try:
+        bible, _warnings = load_props_bible_doc(raw)
+    except Exception:  # noqa: BLE001
+        bible = {"props": {}}
+    return bible, bible_file
+
+
+def _shot_prop_entries(shot: dict[str, Any], bible: dict[str, Any]) -> list[dict[str, Any]]:
+    props_map = bible.get("props") if isinstance(bible.get("props"), dict) else {}
+    entries: list[dict[str, Any]] = []
+    for item in shot.get("props") or []:
+        if not isinstance(item, dict):
+            continue
+        prop_id = str(item.get("id") or "")
+        prop = props_map.get(prop_id)
+        if not isinstance(prop, dict):
+            continue
+        role = item.get("role") if item.get("role") in {"hero", "supporting", "background"} else prop.get("tier")
+        entries.append({"id": prop_id, "state": item.get("state"), "role": role, "prop": {**prop, "id": prop_id}})
+    return entries
+
+
+def _gate_enabled(shot: dict[str, Any], bible: dict[str, Any], prop_qa: bool | None) -> bool:
+    if prop_qa is False:
+        return False
+    entries = _shot_prop_entries(shot, bible)
+    if not entries:
+        return False
+    if prop_qa is True:
+        return True
+    return any(entry.get("role") == "hero" for entry in entries)
+
+
+def _prop_ref_file(entry: dict[str, Any], bible_file: Path | None) -> Path | None:
+    from opsis.continuity import _active_prop_state, _prop_reference_path
+
+    if bible_file is None:
+        return None
+    state_name = entry.get("state") if isinstance(entry.get("state"), str) else None
+    _name, state = _active_prop_state(entry["prop"], state_name)
+    rel = _prop_reference_path(entry["prop"], state)
+    if not rel:
+        return None
+    path = Path(rel)
+    resolved = path if path.is_absolute() else bible_file.parent / path
+    return resolved if resolved.is_file() else None
+
+
+def _attempt_score(results: list[dict[str, Any]]) -> tuple[int, float]:
+    failed = any(item.get("status") == "failed" for item in results)
+    similarities = [
+        float(item["similarity"])
+        for item in results
+        if isinstance(item.get("similarity"), (int, float))
+    ]
+    minimum = min(similarities) if similarities else -1.0
+    return (0 if failed else 1, minimum)
+
+
+def _render_gate_attempt(
+    shot: dict[str, Any],
+    board: dict[str, Any],
+    *,
+    seed: int,
+    dest: Path,
+    out: Path,
+    storyboard_dir: Path,
+    backend_name: str,
+    engine: backends.WanGPCliBackend | None,
+    profile: str | None,
+) -> None:
+    settings = keyframe_settings(shot, board, profile=profile, seed=seed, storyboard_dir=storyboard_dir)
+    with tempfile.TemporaryDirectory(prefix=".keyframe-gate-", dir=str(out)) as tmp:
+        work = Path(tmp)
+        if backend_name == "mock":
+            source = _mock_image(work / "mock.png", settings)
+        else:
+            assert engine is not None
+            source = _render_wangp(engine, settings, str(shot["id"]), out, work)
+        converted = work / "converted.png"
+        _convert_png(source, converted)
+        ok, reason = validate_keyframe(converted)
+        if not ok:
+            raise RuntimeError(reason)
+        os.replace(converted, dest)
+
+
+def _run_prop_qa_gate(
+    board: dict[str, Any],
+    selected: list[dict[str, Any]],
+    records: dict[str, Any],
+    *,
+    out: Path,
+    storyboard_dir: Path,
+    backend_name: str,
+    engine: backends.WanGPCliBackend | None,
+    profile: str | None,
+    prop_qa: bool | None,
+    overwrite: bool,
+    save,
+) -> None:
+    from opsis import prop_qa as prop_qa_mod
+
+    if prop_qa is False:
+        return
+    bible, bible_file = _normalized_bible(board, storyboard_dir)
+    gated = [shot for shot in selected if _gate_enabled(shot, bible, prop_qa)]
+    if not gated:
+        return
+    try:
+        for shot in gated:
+            sid = str(shot["id"])
+            dest = out / f"{sid}.png"
+            record = records.get(sid) if isinstance(records.get(sid), dict) else {}
+            existing = record.get("prop_qa") if isinstance(record.get("prop_qa"), dict) else None
+            if (
+                not overwrite
+                and existing
+                and existing.get("status") in {"passed", "failed", "skipped"}
+                and dest.is_file()
+            ):
+                continue
+            if not dest.is_file():
+                continue
+            shot_dir = out / "prop-qa" / sid
+            if overwrite and shot_dir.exists():
+                for child in shot_dir.iterdir():
+                    child.unlink()
+            entries = _shot_prop_entries(shot, bible)
+            base_seed = int(record.get("seed") or shot.get("seed") or 0)
+            attempts: list[dict[str, Any]] = []
+            for number in range(1, 4):
+                image_path = shot_dir / f"attempt-{number}.png"
+                json_path = shot_dir / f"attempt-{number}.json"
+                if image_path.is_file() and json_path.is_file():
+                    try:
+                        saved = json.loads(json_path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        saved = None
+                    if isinstance(saved, dict) and saved.get("results") is not None:
+                        attempts.append(saved)
+                        if not any(item.get("status") == "failed" for item in saved.get("results") or []):
+                            break
+                        continue
+                seed = base_seed + (number - 1)
+                if number == 1:
+                    _atomic_bytes(image_path, dest.read_bytes())
+                else:
+                    rendered = shot_dir / f"attempt-{number}.render.png"
+                    _render_gate_attempt(
+                        shot,
+                        board,
+                        seed=seed,
+                        dest=rendered,
+                        out=out,
+                        storyboard_dir=storyboard_dir,
+                        backend_name=backend_name,
+                        engine=engine,
+                        profile=profile,
+                    )
+                    _atomic_bytes(image_path, rendered.read_bytes())
+                    rendered.unlink(missing_ok=True)
+                results = []
+                for entry in entries:
+                    ref = _prop_ref_file(entry, bible_file)
+                    if ref is None:
+                        results.append({
+                            "prop_id": entry["id"],
+                            "state": entry.get("state"),
+                            "status": "skipped",
+                            "reason": "PROP_QA_UNAVAILABLE",
+                            "detail": "reference image missing",
+                        })
+                        continue
+                    results.append(prop_qa_mod.check_prop(
+                        image_path,
+                        entry["prop"],
+                        ref,
+                        state=entry.get("state") if isinstance(entry.get("state"), str) else None,
+                    ))
+                passed = not any(item.get("status") == "failed" for item in results)
+                payload = {
+                    "attempt": number,
+                    "seed": seed,
+                    "results": results,
+                    "passed": passed,
+                }
+                _atomic_json(json_path, payload)
+                attempts.append(payload)
+                save("running")
+                if passed:
+                    break
+            if not attempts:
+                continue
+            best = attempts[0]
+            best_score = _attempt_score(list(best.get("results") or []))
+            for candidate in attempts[1:]:
+                score = _attempt_score(list(candidate.get("results") or []))
+                if score > best_score:
+                    best = candidate
+                    best_score = score
+            best_image = shot_dir / f"attempt-{int(best['attempt'])}.png"
+            if best_image.is_file():
+                tmp = dest.with_name(dest.name + ".tmp")
+                tmp.write_bytes(best_image.read_bytes())
+                os.replace(tmp, dest)
+            statuses = [item.get("status") for item in best.get("results") or []]
+            if any(status == "failed" for status in statuses):
+                gate_status = "failed"
+            elif statuses and all(status == "skipped" for status in statuses):
+                gate_status = "skipped"
+            else:
+                gate_status = "passed"
+            record = dict(records.get(sid) or {})
+            record["prop_qa"] = {
+                "status": gate_status,
+                "attempts": len(attempts),
+                "best_attempt": int(best["attempt"]),
+                "results": list(best.get("results") or []),
+            }
+            records[sid] = record
+            save("running")
+    finally:
+        prop_qa_mod.release()
+
+
 def generate_keyframes(
     storyboard_path: str | Path,
     out_dir: str | Path | None = None,
@@ -656,6 +901,7 @@ def generate_keyframes(
     restore_ollama: bool = True,
     max_attempts: int = 2,
     shard: str | None = None,
+    prop_qa: bool | None = None,
 ) -> tuple[dict[str, Any], int]:
     from opsis.qa_loop import select_preview_shots
     from opsis.storyboard import prepare_board
@@ -925,6 +1171,20 @@ def generate_keyframes(
                 rendered=attempted,
                 artifact=str(dest) if success and dest.is_file() else None,
             )
+        # Prop QA runs after the batch render and before Ollama is restored.
+        _run_prop_qa_gate(
+            board,
+            selected,
+            records,
+            out=out,
+            storyboard_dir=storyboard_dir,
+            backend_name=name,
+            engine=engine,
+            profile=str(active_profile) if active_profile else None,
+            prop_qa=prop_qa,
+            overwrite=overwrite,
+            save=save,
+        )
 
     vram = {
         "unloaded": list(vram_report.get("unloaded") or []),
