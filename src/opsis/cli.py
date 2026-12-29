@@ -331,6 +331,31 @@ def _resolve_produce_inputs(args: argparse.Namespace) -> tuple[Path, str, int, P
     return target, backend or "mock", int(max_attempts or 3), audio
 
 
+def cmd_prop_pilot(args: argparse.Namespace) -> int:
+    from opsis.prop_pilot import main as prop_pilot_main
+
+    argv = [
+        args.storyboard,
+        "--shots", args.shots,
+        "--seeds", args.seeds,
+        "--out-dir", args.out_dir,
+        "--backend", args.backend,
+    ]
+    return prop_pilot_main_with(argv)
+
+
+def prop_pilot_main_with(argv: list[str]) -> int:
+    import sys
+    from opsis.prop_pilot import main as prop_pilot_main
+
+    old = sys.argv
+    try:
+        sys.argv = ["opsis-prop-pilot", *argv]
+        return prop_pilot_main()
+    finally:
+        sys.argv = old
+
+
 def cmd_lint(args: argparse.Namespace) -> int:
     from opsis.continuity import lint_storyboard, lint_warnings
 
@@ -1225,6 +1250,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     _add_qa_bar_flags(p)
     p.set_defaults(func=cmd_requalify)
+
+    p = sub.add_parser("prop-pilot", help="Measure baseline versus new prop keyframes")
+    p.add_argument("storyboard", help="shots.json storyboard")
+    p.add_argument("--shots", required=True, help="Three shot ids, for example 001,002,003")
+    p.add_argument("--seeds", default="11,22,33")
+    p.add_argument("--out-dir", default="prop-pilot")
+    p.add_argument("--backend", default="wangp-cli", choices=["mock", "wangp-cli"])
+    p.set_defaults(func=cmd_prop_pilot)
 
     p = sub.add_parser("lint", help="Check a storyboard for continuity errors before rendering")
     p.add_argument("storyboard", help="shots.json storyboard")

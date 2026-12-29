@@ -124,6 +124,7 @@ Press `?` in the dashboard to open this list. Press `Esc` or `?` again to close 
 | `b` | Toggle best-effort (assemble even if some shots failed QA) |
 | `c` | Rebuild the contact sheet |
 | `p` | Show the path of `keyframes/prop-review.png`, or say that it is not there yet |
+| `P` | Run the prop pilot on the three marked shots. Seeds default to `11,22,33`. The job detaches with `q` and reattaches when the TUI reopens. When it finishes, the status line shows the verdict table and the report path. |
 | `l` | Show or hide the raw log |
 | `f` | Refresh status from disk |
 | `?` | Open or close this help |
