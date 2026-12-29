@@ -251,7 +251,7 @@ opsis produce video/v18a2/shots.json --backend wangp-cli --audio master.mp3 --qu
 
 Lip-sync shots rendered with InfiniteTalk are capped at one sliding window in `--quality draft` (81 frames, about 3.24 s at 25 fps) so a preview stays near one window instead of two.
 
-The chosen preset is recorded as `"quality"` in `manifest.json`. Shot QA compares each WanGP clip with the preset it was rendered at (draft clips are about 5 s at 832x480 and 16 fps), not with the assembled output. Image-to-video clips may follow the keyframe aspect ratio, so a 16:9 start image can legally produce 832x464 or 848x480 from a 832x480 draft request.
+The chosen preset is recorded as `"quality"` in `manifest.json`. Shot QA compares each WanGP clip with the preset it was rendered at (draft clips are about 5 s at 832x480 and 16 fps), not with the assembled output. Image-to-video clips may follow the keyframe aspect ratio, so a 16:9 start image can legally produce 832x464 or 848x480 from a 832x480 draft request. Draft TI2V-5B aligns to 32 pixels, so a 1280x704 keyframe can legally produce 864x480. A resolution mismatch is not retried.
 
 Opsis passes the hardware profile's WanGP memory profile to `wgp.py` as `--profile` (from `OPSIS_WANGP_MMGP`; `3` = HighRAM_LowVRAM on `nvidia-24g` and `amd-rocm-24g`). Each WanGP run starts in its own process group, and a timeout (`OPSIS_SHOT_TIMEOUT_S`, default 3600) or Ctrl-C kills that whole group, so no GPU worker is left running for the next attempt.
 

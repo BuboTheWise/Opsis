@@ -885,6 +885,9 @@ def _produce_locked(
                     if isinstance(engine, WanGPCliBackend):
                         # WanGP renders Wan 2.2 at 16 fps (and draft/fast at 832x480);
                         # assembly converts to the storyboard size and fps later.
+                        from opsis.backends import shot_model_for_quality
+
+                        shot["_render_model"] = shot_model_for_quality(shot, quality)
                         expectations = wangp_qa_expectations(shot, board, quality)
                     from opsis.qa import clip_matches_request
 
@@ -990,6 +993,13 @@ def _produce_locked(
                         flush=True,
                     )
                     break
+                if "RESOLUTION_MISMATCH" in (qa.get("failure_codes") or []):
+                    print(
+                        f"[opsis] {original['id']}: resolution mismatch is deterministic; not retrying",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    break
                 shot = _adjust_failed_shot(shot, local_attempt, list(qa.get("failure_codes") or []))
 
             if passed_path is not None:
@@ -1002,6 +1012,11 @@ def _produce_locked(
                     next_actions.append(
                         f"Shot {original['id']} stopped after {attempt} attempt(s): WanGP unknown model type {unknown_model}. "
                         "Fix the WanGP model mapping or install the WanGP version pinned by Opsis, then rerun opsis produce."
+                    )
+                elif "RESOLUTION_MISMATCH" in last_error:
+                    next_actions.append(
+                        f"Shot {original['id']} stopped after {attempt} attempt(s): {last_error}. "
+                        "The same request snaps to the same size, so retrying will not help."
                     )
                 else:
                     next_actions.append(
