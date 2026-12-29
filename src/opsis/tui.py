@@ -201,7 +201,7 @@ class OpsisApp(App[None]):
         self._item_columns = [
             table.add_column("ID", width=10),
             table.add_column("Section", width=7),
-            table.add_column("Status", width=11),
+            table.add_column("Status", width=18),
             table.add_column("Clip E/M", width=17),
             table.add_column("Render", width=9),
             table.add_column("Try/Seed", width=12),
@@ -351,6 +351,14 @@ class OpsisApp(App[None]):
             if warnings:
                 qa = "warn " + ", ".join(str(c) for c in warnings)
         status = item.get("assemble_status") or item.get("status")
+        if item.get("segment_progress") and str(status) in {"running", "queued", "passed", "reused", "failed"}:
+            if str(status) == "running" or (
+                item.get("segment_index") and item.get("segment_count")
+                and int(item.get("segment_index") or 0) < int(item.get("segment_count") or 0)
+            ):
+                status = f"{status} {item['segment_progress']}"
+            elif item.get("segment_count"):
+                status = f"{status} {item['segment_progress']}"
         return (
             shown,
             _plain(item.get("section")),

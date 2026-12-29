@@ -590,7 +590,11 @@ def assemble_video(
     work = Path(work_dir) if work_dir else out.parent / ".opsis-assemble"
     work.mkdir(parents=True, exist_ok=True)
 
-    shot_ids = [str(shot["id"]) for shot in board["shots"]]
+    from opsis.scenes import assembly_units, fill_scene_clips
+
+    clips = fill_scene_clips(board, clips)
+    units = assembly_units(board)
+    shot_ids = [str(shot["id"]) for shot in units]
     tracker = progress or AssembleProgress(
         shot_ids,
         printer=None if print_progress else (lambda _info: None),
@@ -604,7 +608,7 @@ def assemble_video(
     height = int(board["height"])
     trimmed: list[Path] = []
     try:
-        for index, shot in enumerate(board["shots"], start=1):
+        for index, shot in enumerate(units, start=1):
             sid = str(shot["id"])
             phase = "retime"
             tracker.start_shot(index, sid)

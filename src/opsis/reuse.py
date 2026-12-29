@@ -238,10 +238,16 @@ def _request_expectations(
     previous = previous or {}
     backend_name = backend or str(previous.get("backend") or "")
     quality_name = quality if quality is not None else previous.get("quality")
+    from opsis.scenes import scene_for_shot
+
+    scene = scene_for_shot(board, str(shot["id"]))
+    duration_s = float(scene["duration_s"]) if scene and scene.get("chained") else float(shot["duration_s"])
     if backend_name == "wangp-cli":
         from opsis.backends import wangp_qa_expectations
 
         expected = wangp_qa_expectations(shot, board, quality_name if isinstance(quality_name, str) else None)
+        if scene and scene.get("chained"):
+            expected["expected_duration_s"] = duration_s
         fps = expected.get("expected_fps")
         duration = expected.get("expected_duration_s")
         frames = None
@@ -249,12 +255,13 @@ def _request_expectations(
             frames = int(round(float(duration) * float(fps)))
         expected["expected_frames"] = frames
         return expected
+    fps = float(board["fps"])
     return {
-        "expected_duration_s": float(shot["duration_s"]),
+        "expected_duration_s": duration_s,
         "expected_width": int(board["width"]),
         "expected_height": int(board["height"]),
-        "expected_fps": float(board["fps"]),
-        "expected_frames": int(round(float(shot["duration_s"]) * float(board["fps"]))),
+        "expected_fps": fps,
+        "expected_frames": int(round(duration_s * fps)),
     }
 
 

@@ -79,9 +79,16 @@ class MockVideoBackend(VideoBackend):
         duration = float(shot.get("duration_s") or 5.0)
         fail_until = int(shot.get("mock_fail_until_attempt") or 0)
         always = bool(shot.get("mock_always_fail"))
+        fail_segment = shot.get("mock_fail_segment")
+        segment_index = shot.get("_segment_index")
         mode = "moving"
         if always or attempt <= fail_until:
             mode = str(shot.get("mock_fail_mode") or "black")
+        if fail_segment is not None and segment_index is not None and int(fail_segment) == int(segment_index):
+            if always or attempt <= max(fail_until, 1) or shot.get("mock_fail_segment_until_attempt") is None:
+                until = shot.get("mock_fail_segment_until_attempt")
+                if until is None or attempt <= int(until):
+                    mode = str(shot.get("mock_fail_mode") or "black")
 
         if mode == "missing":
             if out_path.exists():
@@ -165,6 +172,8 @@ def wangp_frame_plan(shot: dict[str, Any], board: dict[str, Any], quality: str |
     if is_wan22_model(shot.get("model")):
         frames = _align_4n1(int(round(duration * WAN22_FPS)))
         cap = min(WAN22_WINDOW_FRAMES, int(preset["max_frames"]))
+        if shot.get("_window_frames"):
+            frames = _align_4n1(int(shot["_window_frames"]))
         frames = min(max(frames, 17), cap)
         return WAN22_FPS, frames
     fps = int(board.get("fps") or 24)
@@ -318,7 +327,9 @@ def wangp_settings_for_shot(shot: dict[str, Any], board: dict[str, Any], quality
         })
         if image_start:
             settings["image_refs"] = [str(image_start)]
-    return settings
+    from opsis.scenes import apply_continuation_settings
+
+    return apply_continuation_settings(settings, shot, quality)
 
 
 def wangp_qa_expectations(shot: dict[str, Any], board: dict[str, Any], quality: str | None = None) -> dict[str, Any]:

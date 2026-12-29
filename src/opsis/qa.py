@@ -17,6 +17,12 @@ FLICKER_SPIKE = "FLICKER_SPIKE"
 DURATION_MISMATCH = "DURATION_MISMATCH"
 RESOLUTION_MISMATCH = "RESOLUTION_MISMATCH"
 FPS_MISMATCH = "FPS_MISMATCH"
+SEAM_JUMP = "SEAM_JUMP"
+IDENTITY_DRIFT = "IDENTITY_DRIFT"
+
+SEAM_LUMA_WARN = 28.0
+SEAM_MOTION_WARN = 18.0
+DRIFT_SIMILARITY_WARN = 0.72
 
 HINTS = {
     BLACK_FRAMES: "Most frames are black. Re-seed this shot and strengthen the keyframe prompt with visible lighting.",
@@ -27,6 +33,8 @@ HINTS = {
     DURATION_MISMATCH: "Clip duration is outside tolerance. Render again at the storyboard duration.",
     RESOLUTION_MISMATCH: "Clip resolution does not match the storyboard. Render again at the storyboard size.",
     FPS_MISMATCH: "Clip frame rate does not match the storyboard. Render again at the storyboard fps.",
+    SEAM_JUMP: "A chained-scene join has a luma or motion jump. Review the seam; this is a warning.",
+    IDENTITY_DRIFT: "A later segment drifted from the first segment. Review identity; this is a warning.",
 }
 
 SAMPLE_W = 64
@@ -739,4 +747,77 @@ def evaluate_shot(
         "frames": stats,
         "frozen_threshold": frozen_motion_max,
         "low_motion_threshold": low_motion_warn,
+    }
+
+
+def _frame_similarity(a: bytes, b: bytes) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    mad = _mad(a, b)
+    return max(0.0, 1.0 - (mad / 255.0))
+
+
+def evaluate_scene_joins(
+    segment_paths: list[str | Path],
+    joined_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Seam luma/motion jumps and drift vs the first segment. Warnings only."""
+    paths = [Path(p) for p in segment_paths]
+    decoded = [decode_gray_frames(p) for p in paths]
+    seams: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    details: list[str] = []
+    for i in range(1, len(decoded)):
+        prev = decoded[i - 1]
+        nxt = decoded[i]
+        if not prev or not nxt:
+            seams.append({"index": i, "ok": False, "error": "could not decode seam frames"})
+            continue
+        luma_jump = abs(_mean(nxt[0]) - _mean(prev[-1]))
+        motion_jump = _mad(nxt[0], prev[-1])
+        seam = {
+            "index": i,
+            "luma_jump": round(luma_jump, 3),
+            "motion_jump": round(motion_jump, 3),
+        }
+        seams.append(seam)
+        if luma_jump >= SEAM_LUMA_WARN or motion_jump >= SEAM_MOTION_WARN:
+            if SEAM_JUMP not in warnings:
+                warnings.append(SEAM_JUMP)
+            details.append(
+                f"seam {i}: luma jump {luma_jump:.2f} (warn at {SEAM_LUMA_WARN:.0f}), "
+                f"motion jump {motion_jump:.2f} (warn at {SEAM_MOTION_WARN:.0f})"
+            )
+        else:
+            details.append(
+                f"seam {i}: luma jump {luma_jump:.2f}, motion jump {motion_jump:.2f}"
+            )
+    drift: list[dict[str, Any]] = []
+    first_frames = decoded[0] if decoded else []
+    first_mid = first_frames[len(first_frames) // 2] if first_frames else b""
+    for i, frames in enumerate(decoded):
+        if i == 0 or not frames or not first_mid:
+            continue
+        mid = frames[len(frames) // 2]
+        similarity = _frame_similarity(first_mid, mid)
+        drift.append({"index": i + 1, "similarity": round(similarity, 4)})
+        if similarity < DRIFT_SIMILARITY_WARN:
+            if IDENTITY_DRIFT not in warnings:
+                warnings.append(IDENTITY_DRIFT)
+            details.append(
+                f"drift seg {i + 1}: similarity {similarity:.3f} vs first segment "
+                f"(warn below {DRIFT_SIMILARITY_WARN:.2f})"
+            )
+        else:
+            details.append(f"drift seg {i + 1}: similarity {similarity:.3f} vs first segment")
+    joined_qa = None
+    if joined_path is not None:
+        joined_qa = evaluate_shot(joined_path)
+    return {
+        "ok": True,
+        "warning_codes": warnings,
+        "details": details,
+        "seams": seams,
+        "drift": drift,
+        "joined": joined_qa,
     }

@@ -325,6 +325,56 @@ def _resolve_produce_inputs(args: argparse.Namespace) -> tuple[Path, str, int, P
     return target, backend or "mock", int(max_attempts or 3), audio
 
 
+def cmd_scene(args: argparse.Namespace) -> int:
+    from opsis.scenes import SceneError, atomic_write_json, list_scenes, merge_shots
+
+    try:
+        board = validate_storyboard(load_json(args.storyboard))
+    except (SchemaError, OSError, ValueError, json.JSONDecodeError) as exc:
+        payload = {"ok": False, "error": str(exc), "next_actions": ["Pass a valid shots.json storyboard."]}
+        _print(payload, True if args.json else False)
+        return 2
+    if args.scene_action == "list":
+        rows = list_scenes(board)
+        lines = []
+        for row in rows:
+            lines.append(
+                f"{row['id']}  {','.join(row['shot_ids'])}  "
+                f"{row['start_s']:.3f}-{row['end_s']:.3f}s  {row['duration_s']:.3f}s"
+            )
+        payload = {
+            "ok": True,
+            "scenes": rows,
+            "text": "\n".join(lines) if lines else "no chained scenes",
+        }
+        _print(payload, args.json)
+        return 0
+    tokens = [part.strip() for part in str(args.shots or "").split(",") if part.strip()]
+    try:
+        merged, warnings = merge_shots(board, tokens)
+    except (SceneError, SchemaError) as exc:
+        payload = {"ok": False, "error": str(exc), "next_actions": ["Pass consecutive shot ids, for example --shots 012,013."]}
+        _print(payload, True if args.json else False)
+        return 2
+    path = Path(args.storyboard)
+    if not args.dry_run:
+        atomic_write_json(path, merged)
+    payload = {
+        "ok": True,
+        "dry_run": bool(args.dry_run),
+        "out": path.name,
+        "scenes": list_scenes(merged),
+        "warnings": warnings,
+        "text": (
+            ("dry-run: " if args.dry_run else "")
+            + f"merged {','.join(tokens)} into scene {list_scenes(merged)[-1]['id']}"
+            + (("; " + "; ".join(warnings)) if warnings else "")
+        ),
+    }
+    _print(payload, args.json)
+    return 0
+
+
 def cmd_requalify(args: argparse.Namespace) -> int:
     from opsis.requalify import RequalifyError, requalify_shots
 
@@ -621,6 +671,9 @@ def select_assembly_clips(
         if found is not None:
             clips[sid] = found
             sources[sid] = "latest-attempt"
+    from opsis.scenes import fill_scene_clips
+
+    clips = fill_scene_clips(board, clips)
     return clips, sources, None
 
 
@@ -1048,6 +1101,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     _add_qa_bar_flags(p)
     p.set_defaults(func=cmd_requalify)
+
+    p = sub.add_parser("scene", help="Merge consecutive shots into a chained scene, or list scenes")
+    ssub = p.add_subparsers(dest="scene_action", required=True)
+    q = ssub.add_parser("merge", help="Atomically mark consecutive shots as one chained scene")
+    q.add_argument("storyboard", help="shots.json storyboard")
+    q.add_argument("--shots", required=True, metavar="IDS", help="Consecutive shot ids, for example 012,013")
+    q.add_argument("--dry-run", action="store_true", help="Validate and print the merge without writing")
+    q.add_argument("--json", action="store_true")
+    q = ssub.add_parser("list", help="List chained scenes in a storyboard")
+    q.add_argument("storyboard", help="shots.json storyboard")
+    q.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_scene)
 
     p = sub.add_parser("produce", help="Render shots, QA them, retry failures, and assemble")
     p.add_argument("input", help="shots.json or an opsis-job/1 file")

@@ -99,6 +99,10 @@ def validate_storyboard(doc: Any) -> dict[str, Any]:
         for key in ("look", "wardrobe", "keyframe", "keyframe_image", "negative_prompt", "lyric"):
             if key in shot and shot[key] is not None and not isinstance(shot[key], str):
                 errors.append(f"shot {label} {key} must be a string")
+        if "continue_from" in shot and shot["continue_from"] is not None and not isinstance(shot["continue_from"], str):
+            errors.append(f"shot {label} continue_from must be a string")
+        if "scene_id" in shot and shot["scene_id"] is not None and not isinstance(shot["scene_id"], str):
+            errors.append(f"shot {label} scene_id must be a string")
         beats = shot.get("acting_beats")
         if beats is not None and not (
             isinstance(beats, str) or (isinstance(beats, list) and all(isinstance(b, str) for b in beats))
@@ -118,6 +122,38 @@ def validate_storyboard(doc: Any) -> dict[str, Any]:
                 if isinstance(value, dict) and isinstance(value.get("description"), str):
                     continue
                 errors.append(f"custom_looks.{name} must be a string or an object with a description")
+    scenes = doc.get("scenes")
+    if scenes is not None:
+        if not isinstance(scenes, list):
+            errors.append("scenes must be a list")
+        else:
+            for i, scene in enumerate(scenes):
+                if not isinstance(scene, dict):
+                    errors.append(f"scenes[{i}] must be an object")
+                    continue
+                if not isinstance(scene.get("id"), str) or not scene.get("id"):
+                    errors.append(f"scenes[{i}] missing id")
+                shot_ids = scene.get("shot_ids")
+                if not isinstance(shot_ids, list) or len(shot_ids) < 2 or not all(isinstance(x, str) for x in shot_ids):
+                    errors.append(f"scenes[{i}] shot_ids must be a list of at least two shot ids")
+    # continue_from must name the previous consecutive shot.
+    by_id = {str(shot.get("id")): i for i, shot in enumerate(shots) if isinstance(shot, dict) and shot.get("id")}
+    for i, shot in enumerate(shots):
+        if not isinstance(shot, dict):
+            continue
+        prev_id = shot.get("continue_from")
+        if not isinstance(prev_id, str) or not prev_id.strip():
+            continue
+        if i == 0:
+            errors.append(f"shot {shot.get('id')} continue_from cannot be set on the first shot")
+            continue
+        expected = str(shots[i - 1].get("id")) if isinstance(shots[i - 1], dict) else None
+        if prev_id != expected:
+            errors.append(
+                f"shot {shot.get('id')} continue_from must be the previous shot id {expected}"
+            )
+        if prev_id not in by_id:
+            errors.append(f"shot {shot.get('id')} continue_from names unknown shot {prev_id}")
     if errors:
         raise SchemaError(errors)
     return doc

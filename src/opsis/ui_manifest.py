@@ -279,16 +279,34 @@ def load_state(
 
     items: list[dict[str, Any]] = []
     view_keyframes = step == "keyframes"
+    from opsis.scenes import group_scenes, is_continuation_shot, scene_for_shot
+
+    scene_records = (render_manifest or {}).get("scenes") if isinstance((render_manifest or {}).get("scenes"), dict) else {}
     for shot in board["shots"]:
         sid = str(shot["id"])
+        if not view_keyframes and is_continuation_shot(shot):
+            continue
+        scene = scene_for_shot(board, sid)
         item = make_item(
             sid,
             label=sid,
             section=str(shot.get("mode") or "i2v"),
             stage="keyframes" if view_keyframes else "produce",
-            duration_s=shot.get("duration_s"),
+            duration_s=(scene["duration_s"] if scene and scene.get("chained") and not view_keyframes else shot.get("duration_s")),
             seed=shot.get("seed"),
         )
+        if scene and scene.get("chained") and not view_keyframes:
+            rec = scene_records.get(sid) if isinstance(scene_records, dict) else None
+            segs = (rec or {}).get("segments") if isinstance(rec, dict) else None
+            total = int((rec or {}).get("segment_count") or len(scene["shot_ids"]))
+            done = 0
+            if isinstance(segs, list):
+                done = sum(1 for s in segs if isinstance(s, dict) and s.get("status") == "passed")
+            current = min(total, done + (0 if done >= total else 1))
+            item["segment_count"] = total
+            item["segment_index"] = current if done < total else total
+            item["segment_progress"] = f"seg {item['segment_index']}/{total}"
+            item["scene_shot_ids"] = list(scene["shot_ids"])
         if view_keyframes:
             records = (key_manifest or {}).get("keyframes") if key_manifest else None
             rec = records.get(sid) if isinstance(records, dict) else None

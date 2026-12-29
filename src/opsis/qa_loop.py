@@ -68,6 +68,10 @@ def select_preview_shots(
         if int(test_count) <= 0:
             raise ShotSelectionError("--test must be a positive integer")
         chosen = shots[: int(test_count)]
+        from opsis.scenes import expand_shot_ids
+
+        expanded = expand_shot_ids(board, [str(shot["id"]) for shot in chosen])
+        chosen = [shot for shot in shots if str(shot["id"]) in set(expanded)]
         return chosen, {
             "mode": "test",
             "requested": int(test_count),
@@ -90,6 +94,9 @@ def select_preview_shots(
     if unknown:
         known = ", ".join(str(shot["id"]) for shot in shots)
         raise ShotSelectionError("unknown shot id: " + ", ".join(unknown) + ". Known shot ids: " + known)
+    from opsis.scenes import expand_shot_ids
+
+    resolved = expand_shot_ids(board, resolved)
     chosen = [shot for shot in shots if shot["id"] in set(resolved)]
     return chosen, {
         "mode": "shots",
@@ -324,10 +331,27 @@ def _produce_locked(
     if partial:
         assemble = False
 
+    from opsis.scenes import expand_shot_ids, group_scenes, is_continuation_shot, scene_for_shot
+
+    selected_ids = expand_shot_ids(board, [str(shot["id"]) for shot in selected_shots])
+    selected_by_id = {str(shot["id"]): shot for shot in selected_shots}
+    # Keep capability-filter mutations (for example 5B fallback) on shots already selected.
+    selected_shots = [
+        selected_by_id.get(str(shot["id"]), shot)
+        for shot in board["shots"]
+        if str(shot["id"]) in set(selected_ids)
+    ]
+    if preview is not None:
+        preview = dict(preview)
+        preview["shot_ids"] = [str(shot["id"]) for shot in selected_shots]
+
     render_board = copy.deepcopy(board)
     render_board["shots"] = selected_shots
     shots_dir = out / "shots"
     shots_dir.mkdir(parents=True, exist_ok=True)
+    scene_state: dict[str, Any] = {}
+    if incremental and isinstance(previous.get("scenes"), dict):
+        scene_state = copy.deepcopy(previous["scenes"])
 
     audio_already_sliced = False
     from opsis.reuse import require_assembly_audio, storyboard_declares_audio
@@ -345,23 +369,37 @@ def _produce_locked(
     render_ids: list[str] = []
     missing_other: list[str] = []
     if incremental:
+        forced_heads = set()
+        for sid in forced:
+            scene = scene_for_shot(board, sid)
+            forced_heads.add(scene["id"] if scene and scene["chained"] else sid)
         for shot in selected_shots:
             sid = str(shot["id"])
-            if sid in forced:
+            scene = scene_for_shot(board, sid)
+            if scene and scene["chained"] and sid != scene["id"]:
+                continue
+            lookup = shot
+            if sid in forced or sid in forced_heads:
                 render_ids.append(sid)
                 continue
             clip, clip_status = existing_clip(
-                previous, out, shot, board, quality=quality, backend=backend_name,
+                previous, out, lookup, board, quality=quality, backend=backend_name,
             )
             if resume:
                 if clip is not None and clip_status == "passed":
                     reused[sid] = (clip, clip_status)
+                    if scene and scene["chained"]:
+                        for member in scene["shot_ids"]:
+                            reused[member] = (clip, clip_status)
                 else:
                     render_ids.append(sid)
             else:
                 # Surgical rerender: keep every other existing clip, including best-effort takes.
                 if clip is not None:
                     reused[sid] = (clip, clip_status)
+                    if scene and scene["chained"]:
+                        for member in scene["shot_ids"]:
+                            reused[member] = (clip, clip_status)
                 else:
                     missing_other.append(sid)
         listing = ", ".join(render_ids) if render_ids else "none"
@@ -372,6 +410,14 @@ def _produce_locked(
         )
     else:
         render_ids = [str(shot["id"]) for shot in selected_shots]
+    # Chained scenes render as one unit keyed by the first shot id.
+    collapsed: list[str] = []
+    for sid in render_ids:
+        scene = scene_for_shot(board, sid)
+        head = scene["id"] if scene and scene["chained"] else sid
+        if head not in collapsed:
+            collapsed.append(head)
+    render_ids = collapsed
     try:
         selection = resolve_selection(profile=profile, gpu=gpu, use_config=True)
     except HardwareError:
@@ -427,6 +473,10 @@ def _produce_locked(
             if isinstance(old_notes, dict):
                 attachment_log[sid] = copy.deepcopy(old_notes)
             chosen[sid] = clip
+            scene = scene_for_shot(board, sid)
+            if scene and scene["chained"]:
+                for member in scene["shot_ids"]:
+                    chosen[member] = clip
             if clip_status != "passed":
                 failed_shots.append(sid)
                 if not allow_best_effort:
@@ -514,6 +564,7 @@ def _produce_locked(
                     sid: rec for sid, rec in selected_records().items() if sid in completed
                 },
                 "failed_shots": list(failed_shots),
+                "scenes": scene_state,
             }
             # Preserve not-yet-processed shots from the previous run.
             if incremental:
@@ -562,6 +613,80 @@ def _produce_locked(
     with vram_handoff(enabled=handoff_enabled, base_url=ollama_url, restore=restore_ollama) as vram_report:
         for original in render_board["shots"]:
             if str(original["id"]) not in set(render_ids):
+                continue
+            if is_continuation_shot(original):
+                continue
+            scene = scene_for_shot(board, str(original["id"]))
+            if scene and scene["chained"]:
+                from opsis.scene_produce import render_chained_scene
+
+                progress_id = str(original["id"])
+                progress.begin(progress_id)
+                progress.start(
+                    progress_id, 1,
+                    str(getattr(engine, "name", None) or backend_name),
+                    required_model(original),
+                    seed=int(original.get("seed") or 0),
+                )
+                def _segment_checkpoint(scene_id: str, segments: list, total: int) -> None:
+                    scene_state[scene_id] = {
+                        "shot_ids": list(scene["shot_ids"]),
+                        "segments": copy.deepcopy(segments),
+                        "segment_count": total,
+                        "status": "running",
+                    }
+                    checkpoint_done.add(scene_id)
+                    checkpoint()
+
+                result = render_chained_scene(
+                    scene=scene,
+                    board=board,
+                    engine=engine,
+                    shots_dir=shots_dir,
+                    out=out,
+                    quality=quality,
+                    max_attempts=max_attempts,
+                    previous=previous,
+                    resume=resume,
+                    audio=audio,
+                    adjust_failed=_adjust_failed_shot,
+                    attachment_log=attachment_log,
+                    on_segment=_segment_checkpoint,
+                )
+                attempts.extend(result.get("attempts") or [])
+                scene_state[progress_id] = {
+                    "shot_ids": list(scene["shot_ids"]),
+                    "segments": result.get("segments") or [],
+                    "segment_count": result.get("segment_count"),
+                    "continuation": result.get("continuation"),
+                    "warnings": result.get("warnings") or [],
+                    "join_qa": (result.get("join_qa") or {}).get("details"),
+                    "status": "passed" if result.get("ok") else "failed",
+                    "output": safe_relpath(result["joined"], out) if result.get("joined") else None,
+                }
+                joined = result.get("joined")
+                if result.get("ok") and joined is not None:
+                    for member in scene["shot_ids"]:
+                        chosen[member] = Path(joined)
+                else:
+                    failed_shots.append(progress_id)
+                    if allow_best_effort and joined is not None:
+                        for member in scene["shot_ids"]:
+                            chosen[member] = Path(joined)
+                    next_actions.append(
+                        f"Scene {progress_id} failed QA. Revise its prompts, then rerun opsis produce --resume."
+                    )
+                checkpoint_done.add(progress_id)
+                for member in scene["shot_ids"]:
+                    checkpoint_done.add(member)
+                checkpoint()
+                progress.finish(
+                    progress_id,
+                    "passed" if result.get("ok") else "failed",
+                    None if result.get("ok") else result.get("error"),
+                    rendered=True,
+                    artifact=str(joined) if joined is not None else None,
+                )
                 continue
             progress_id = str(original["id"])
             progress.begin(progress_id)
@@ -853,6 +978,7 @@ def _produce_locked(
             "storyboard": relative_location(board_path, out),
             "shot_order": [str(shot["id"]) for shot in board["shots"]],
             "selected_clips": selected_records(),
+            "scenes": scene_state,
             "run_settings": run_settings,
             "lyrics": lyrics_report or {"requested": bool(burn_lyrics), "burned": False},
             "hardware_selection": {

@@ -57,6 +57,19 @@ python3 -m json.tool shots.json > /dev/null; and opsis keyframes shots.json --ba
 
 Use the default keyframes directory unless there is a reason not to. If the contact sheet needs rebuilding, run `opsis contact-sheet keyframes` (CPU only).
 
+## Step 1b — Merge two slots into one ~15 s scene (optional pilot)
+
+Storyboard shots are about 7 seconds and each starts from its own keyframe. To keep one continuous idea for about 15 seconds:
+
+1. Pick two adjacent non-lip-sync shots, for example `012` and `013`.
+2. Dry-run the merge: `opsis scene merge shots.json --shots 012,013 --dry-run`
+3. Write the merge: `opsis scene merge shots.json --shots 012,013`
+4. Confirm: `opsis scene list shots.json`
+5. Render only that scene at draft: `opsis produce shots.json --backend wangp-cli --quality draft --shots 012 --out-dir renders-scene-pilot --no-audio`
+6. Inspect `renders-scene-pilot/shots/shot-012-a1.mp4` and the seam/drift warnings in `manifest.json`.
+
+`--shots 012` expands to the whole chained scene. If the run stops mid-scene, `opsis produce shots.json --out-dir renders-scene-pilot --resume` continues at the next unfinished segment and does not overwrite a finished segment.
+
 ## Step 2 — Choose quality and produce video
 
 Always pass `--quality` and `--backend wangp-cli`. **Omitting `--quality` selects `final`. Omitting `--backend` on a plain storyboard selects the mock backend**, which is only for testing.
