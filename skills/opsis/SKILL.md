@@ -1,6 +1,6 @@
 ---
 name: opsis
-min_cli_version: 0.1.0
+min_cli_version: 0.1.1
 description: Drive the Opsis local video CLI (where, projects, doctor, status, clean, profiles, storyboard, keyframes, contact-sheet, qa, produce, assemble). Bootstrap autodetects NVIDIA, discrete AMD ROCm, and BC-250 GPUs, with --profile and --gpu overrides.
 ---
 
@@ -18,7 +18,7 @@ Do not assume where Opsis, Melos, WanGP, or a project live. Step 1 is always pat
 2. **Preflight:** before a long job run `opsis doctor --json`. Fix any FAIL using the hint. If Ollama models are still loaded, start produce so Opsis can unload them.
 3. **Find work:** `opsis projects --json` lists `shots.json` files under those project roots. If the list is empty, build one with `opsis storyboard`.
 4. **Plan:** `opsis storyboard --melos-manifest manifest.json --out shots.json --json` (or `--audio track.mp3`). For a recurring character: `opsis persona pull claudia` (Claudia is also bundled, so this works offline).
-5. **Keyframes + contact sheet:** `opsis keyframes shots.json --backend wangp-cli --json`. Review `keyframes/contact-sheet.jpg`. Existing stills are skipped. Regenerate selected stills with `opsis keyframes shots.json --shots 017,041 --overwrite --json`. Use `--test 3` for a short trial. `opsis produce` refuses to start when an i2v shot has no keyframe. `opsis lint shots.json` and `opsis doctor --storyboard shots.json` report the missing stills.
+5. **Keyframes + contact sheet:** `opsis keyframes shots.json --backend wangp-cli --json`. Hero-prop shots run prop QA by default. Use `--no-prop-qa` to skip it, or `--prop-qa` to check every shot that declares props. Review `keyframes/contact-sheet.jpg` and `keyframes/prop-review.png`. Existing stills are skipped. Regenerate selected stills with `opsis keyframes shots.json --shots 017,041 --overwrite --json`. Use `--test 3` for a short trial. `opsis produce` refuses to start when an i2v shot has no keyframe. `opsis lint shots.json` and `opsis doctor --storyboard shots.json` report the missing stills.
 6. **Draft + contact sheet:** `opsis produce shots.json --out-dir runs/draft --backend wangp-cli --audio track.mp3 --quality draft --allow-best-effort --json`. Review `runs/draft/contact-sheet.jpg`. Pass `--allow-t2v-fallback` only when a text-to-video render without identity anchors is intentional.
 7. **Surgical rerender or full production cut:**
    - Fix selected shots in place: `opsis produce shots.json --out-dir runs/draft --rerender 017,041 --json`.
