@@ -93,7 +93,7 @@ The per-shot figures come from observed denoising estimates (about 32k, 45k, and
 - **`fast`**: full-length 5–8 second clips with cleaner motion.
 - **`final`**: use selectively for hero shots, or plan a multi-day batch.
 
-The per-attempt timeout defaults to **3600 seconds** (`OPSIS_SHOT_TIMEOUT_S`). A `final` shot at the observed speed exceeds that, so raise the timeout before a final render.
+The per-attempt timeout defaults to **3600 seconds** for `draft` and `fast`, and **14400 seconds** for `final`. Set `OPSIS_SHOT_TIMEOUT_S` to a positive number to override the default for every quality.
 
 Draft cut:
 
