@@ -14,7 +14,7 @@ from typing import Any, Iterator
 SCHEMA_STATE = "ui-state/1"
 SCHEMA_EVENT = "ui-event/1"
 APP = "opsis"
-STATUSES = ("queued", "running", "passed", "failed", "reused")
+STATUSES = ("queued", "running", "passed", "failed", "reused", "stale")
 STEP_IDS = ("storyboard", "keyframes", "produce", "assemble")
 EVENT_TYPES = ("run_started", "item", "run_finished")
 EVENT_STEPS = ("keyframes", "produce", "assemble", "contact-sheet")

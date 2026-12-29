@@ -2,7 +2,7 @@
 
 Use this runbook to turn an existing storyboard into a reviewed video. Commands are in **fish** syntax and run from the directory containing `shots.json`. If `opsis` is not on `PATH`, replace it with the full path to the installed executable, for example `/home/<user>/Desktop/Opsis/.venv/bin/opsis`.
 
-**Prefer a keyboard dashboard?** Follow the [TUI user guide](TUI-GUIDE.md). Open `opsis tui shots.json` after installing the optional `[tui]` extra. Press `?` for help, `3` then `s` to start or resume a render, `q` to detach without stopping the job, and `x` to stop it.
+**Prefer a keyboard dashboard?** Follow the [TUI user guide](TUI-GUIDE.md). Open `opsis tui shots.json` after installing the optional `[tui]` extra. Press `?` for help. The dashboard opens on Keyframes when a still is missing or stale. `s` runs only the current step. Produce asks you to confirm with `y` before it starts. `q` detaches without stopping the job, and `x` stops it.
 
 Generate and review keyframes **before** animating them. A bad still becomes a bad video, and a video shot costs far more GPU time.
 

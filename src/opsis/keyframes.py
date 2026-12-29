@@ -938,7 +938,11 @@ def generate_keyframes(
     for shot in selected:
         sid = str(shot["id"])
         dest = out / f"{sid}.png"
-        if not overwrite and dest.is_file() and validate_keyframe(dest)[0]:
+        prev = prev_records.get(sid) if isinstance(prev_records.get(sid), dict) else None
+        from opsis.staleness import keyframe_input_hash, keyframe_is_stale
+
+        stale = keyframe_is_stale(shot, board, prev, dest)
+        if not overwrite and dest.is_file() and validate_keyframe(dest)[0] and not stale:
             skipped.append(sid)
         else:
             pending.append(shot)
@@ -975,7 +979,13 @@ def generate_keyframes(
     for sid in skipped:
         dest = out / f"{sid}.png"
         rec = dict(records.get(sid) or {})
-        rec.update({"output": dest.name, "status": "passed", "sha256": sha256_file(dest)})
+        shot = next(item for item in board["shots"] if str(item["id"]) == sid)
+        rec.update({
+            "output": dest.name,
+            "status": "passed",
+            "sha256": sha256_file(dest),
+            "prompt_hash": keyframe_input_hash(shot, board),
+        })
         rec.pop("error", None)
         records[sid] = rec
         _record_location(storyboard_dir, sid, dest)
@@ -1157,6 +1167,7 @@ def generate_keyframes(
                     ) else None,
                     "seed": settings.get("seed"),
                     "generation": generation + 1,
+                    "prompt_hash": keyframe_input_hash(shot, board),
                 }
                 if prop_paths:
                     records[sid]["prop_refs"] = [Path(p).name for p in prop_paths]

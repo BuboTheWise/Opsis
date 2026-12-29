@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from opsis.staleness import keyframe_input_hash, motion_input_hash
+from opsis.storyboard import prepare_board
 from opsis.ui_manifest import load_state, merge_checkpoint_qa
 from opsis.ui_state import validate_state
 
@@ -57,7 +59,14 @@ def test_passed_failed_reused_missing_clips(tmp_path: Path) -> None:
             {"shot_id": "shot-002", "attempt": 2, "seed": 9, "status": "failed", "output": "shots/shot-002-a1.mp4", "failure_codes": ["RESOLUTION_MISMATCH"], "failure_details": ["RESOLUTION_MISMATCH (got 832x464, expected 832x480)"], "qa_probe": {"duration_s": 1.98}, "wall_s": 41.5},
         ],
         "selected_clips": {
-            "shot-001": {"status": "passed", "output": "shots/shot-001-a1.mp4"},
+            "shot-001": {
+                "status": "passed",
+                "output": "shots/shot-001-a1.mp4",
+                "motion_hash": motion_input_hash(
+                    prepare_board(json.loads(path.read_text(encoding="utf-8")), storyboard_dir=tmp_path)[0]["shots"][0],
+                    quality="draft",
+                ),
+            },
             "shot-002": {"status": "failed", "output": "shots/shot-002-a1.mp4"},
         },
         "failed_shots": ["shot-002"],
@@ -81,11 +90,18 @@ def test_keyframe_records_and_job_input(tmp_path: Path) -> None:
     kf = tmp_path / "keyframes"
     kf.mkdir()
     (kf / "shot-001.png").write_bytes(b"png")
+    prepared, _ = prepare_board(json.loads(path.read_text(encoding="utf-8")), storyboard_dir=tmp_path)
     (kf / "manifest.json").write_text(json.dumps({
         "status": "passed",
         "skipped": ["shot-001"],
         "keyframes": {
-            "shot-001": {"status": "passed", "output": "shot-001.png", "generation": 1, "seed": 1},
+            "shot-001": {
+                "status": "passed",
+                "output": "shot-001.png",
+                "generation": 1,
+                "seed": 1,
+                "prompt_hash": keyframe_input_hash(prepared["shots"][0], prepared),
+            },
             "shot-002": {"status": "failed", "error": "boom", "generation": 2},
         },
     }), encoding="utf-8")

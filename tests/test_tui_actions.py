@@ -79,7 +79,11 @@ def test_start_produce_and_reroll(tmp_path: Path) -> None:
     async def run() -> None:
         app = OpsisApp(config)
         async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.press("3")
+            await pilot.pause()
             await pilot.press("s")
+            await pilot.pause()
+            await pilot.press("y")
             deadline = time.time() + 40
             while time.time() < deadline and (
                 app.controller.running or app.controller.state["items"][0]["status"] not in {"passed", "reused"}
@@ -108,7 +112,11 @@ def test_quit_detaches_and_stop_cancels(tmp_path: Path, monkeypatch) -> None:
     async def run() -> None:
         app = OpsisApp(config)
         async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.press("3")
+            await pilot.pause()
             await pilot.press("s")
+            await pilot.pause()
+            await pilot.press("y")
             await pilot.pause(0.3)
             pid = int(app.controller.job["pid"])
             await pilot.press("q")

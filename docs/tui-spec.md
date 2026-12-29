@@ -73,7 +73,7 @@ Example state:
     "out_dir": "/home/<user>/project/renders",
     "hardware_profile": "bc250-16g"
   },
-  "active_step": "produce",
+  "active_step": "keyframes",
   "steps": [
     {
       "number": 1,
@@ -145,7 +145,7 @@ Example state:
 Field rules:
 
 - Every field shown is always present. Unknown values are `null`.
-- Status values for steps, items, and runs are exactly `queued`, `running`, `passed`, `failed`, `reused`. Cancellation is represented by `run.cancelled = true`; a cancelled run has status `failed`.
+- Status values for steps, items, and runs are exactly `queued`, `running`, `passed`, `failed`, `reused`, `stale`. Cancellation is represented by `run.cancelled = true`; a cancelled run has status `failed`.
 - `project`, item, and artifact paths are absolute local paths or `null`. Frontends display paths under the current home directory with that prefix replaced by `~`.
 - `items` preserves storyboard order. Item ids are unique strings.
 - `duration_s` is the media duration in seconds. `attempt` and `seed` are integers or `null`.
@@ -283,6 +283,7 @@ When `step == "keyframes"`, set `stage = "keyframes"` and read `<project-dir>/ke
 - `status = "passed"` maps to `passed`; if the id is also in the manifest's `skipped` list, map to `reused`.
 - `status = "failed"` maps to `failed`; copy `error`.
 - `attempt` = `generation`; `seed` = recorded `seed` when present; `artifact` = recorded `output`.
+- If the still exists and its stored `prompt_hash` is missing or differs from the current effective keyframe inputs, set the item to `stale`.
 
 For every other step, set `stage = "produce"` and read `<out-dir>/manifest.json`:
 
@@ -292,6 +293,7 @@ For every other step, set `stage = "produce"` and read `<out-dir>/manifest.json`
 - If the resulting status is `passed` and the latest attempt has `backend_detail == "reused existing clip"`, set `reused`.
 - If the id is in `failed_shots`, set `failed`.
 - For a failed item, set `error` to the latest attempt's `failure_codes` joined by `, `, or `render failed` if there are none.
+- If a passed or reused clip's keyframe file hash or motion inputs differ from the values stored on `selected_clips`, set the item to `stale`.
 
 For either view, if an item is `passed` or `reused` and its artifact is missing on disk, set the item to `queued`, set `artifact` to `null`, and append a warning.
 
@@ -301,7 +303,7 @@ For either view, if an item is `passed` or `reused` and its artifact is missing 
 - Step 2 `keyframes`: derive from the keyframe manifest's per-shot statuses using the aggregation below.
 - Step 3 `produce`: derive from the render manifest's per-shot statuses using the aggregation below.
 - Step 4 `assemble`: `passed` if `<out-dir>/final.mp4` exists and the render manifest `status` is `passed` or `best_effort`; otherwise `queued`.
-- Aggregation: no manifest → `queued`; manifest `status == "running"` → `running`; any failed item → `failed`; all items `passed` or `reused` → `passed` (or `reused` if every item is `reused`); otherwise `queued`.
+- Aggregation: no manifest → `queued`; manifest `status == "running"` → `running`; any failed item → `failed`; any stale item → `queued`; all items `passed` or `reused` → `passed` (or `reused` if every item is `reused`); otherwise `queued`.
 - `artifacts.manifest`: the active view's manifest if it exists.
 - `artifacts.contact_sheet`: `outputs.contact_sheet` from the active manifest if it is a string; otherwise `contact-sheet.jpg` beside that manifest if it exists.
 - `artifacts.final`: `<out-dir>/final.mp4` if it exists.
@@ -408,8 +410,9 @@ The TUI works over SSH, in Alacritty, and inside tmux. It requires no browser, X
 
 Widgets and ids:
 
-- `Static#ui-header`: application, project name, hardware profile, and current options.
-- `Static#ui-steps`: numbered steps joined by ` -> `, each with a text status badge. Mark the active step with surrounding `>` and `<`, for example `>Step 3 Video production + contact sheet [running]<`.
+- `Static#ui-header`: application, project name, hardware profile, current options, and the active step in bold reverse.
+- `Static#ui-steps`: numbered steps joined by ` -> `, each with a text status badge. Mark the active step with surrounding `>` and `<` in bold reverse, for example `>Step 2 Keyframes [queued]<`.
+- On launch, `active_step` is `keyframes` when any still is missing or stale. Otherwise it is the first incomplete step.
 - `Horizontal#ui-body`: contains `DataTable#ui-items` (width 3 fractions) and `Vertical#ui-side` (width 2 fractions).
 - `DataTable#ui-items`: cursor type `row`, columns `ID`, `Section`, `Status`, `Duration`, `Attempt / Seed`. Format duration as `6.5s` or `-`; format attempt and seed as `1 / 1000`, using `-` for null values. Prefix marked rows' ids with `*`.
 - `ProgressBar#ui-progress`: overall progress for the current run. If no run has occurred, show completed items out of all items.
@@ -521,7 +524,7 @@ Connect `OpsisApp` to `Controller`. Poll the controller every 0.25 seconds with 
 
 | Key | Action |
 |---|---|
-| `s` | Launch or resume the active step using `start`. |
+| `s` | Launch or resume the active step using `start`. `s` runs only the current step and never chains through all four. On Produce, and on Keyframes when more than 3 stills would be generated, open a confirm modal with the step, item count, and rough ETA. `y` confirms; any other key cancels. |
 | `r` | Re-roll marked items, or the highlighted item if none are marked. |
 | `v` | Cycle quality: `draft` → `fast` → `final` → `draft`; set `config["quality_changed"] = True`. |
 | `b` | Toggle `allow_best_effort`. |

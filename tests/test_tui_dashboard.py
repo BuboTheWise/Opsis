@@ -131,9 +131,10 @@ def test_idle_hint_appears(tmp_path: Path) -> None:
             await pilot.pause()
             assert not app.controller.running
             message = _widget_text(app.query_one("#ui-message"))
-            assert message == IDLE_HINT
-            assert "press s to start/resume" in message
-            assert "? for help" in message
+            assert "You are on Step 2 Keyframes" in message
+            assert "s starts stills" in message
+            header = _widget_text(app.query_one("#ui-header"))
+            assert "Step 2 Keyframes" in header
             await pilot.press("q")
 
     asyncio.run(run())
@@ -163,7 +164,7 @@ def test_help_modal_opens_and_closes(tmp_path: Path) -> None:
             await pilot.pause()
             assert not isinstance(app.screen, HelpModal)
             message = _widget_text(app.query_one("#ui-message"))
-            assert message == IDLE_HINT
+            assert "You are on Step 2 Keyframes" in message
             await pilot.press("q")
 
     asyncio.run(run())
@@ -344,6 +345,8 @@ def test_inspect_shows_qa_stats_and_old_manifest_code(tmp_path: Path) -> None:
         app = OpsisApp(config)
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
+            await pilot.press("3")
+            await pilot.pause()
             inspector = _widget_text(app.query_one("#ui-inspect-pane"))
             assert "FROZEN_CLIP" in inspector
             assert "motion 0.52 (frozen below 0.80)" in inspector
@@ -426,6 +429,8 @@ def test_inspect_shows_low_motion_warning(tmp_path: Path) -> None:
     async def run() -> None:
         app = OpsisApp(config)
         async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            await pilot.press("3")
             await pilot.pause()
             inspector = _widget_text(app.query_one("#ui-inspect-pane"))
             table = app.query_one("#ui-items")

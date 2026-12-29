@@ -1621,9 +1621,17 @@ def cmd_tui(args: argparse.Namespace) -> int:
                     storyboard = resolved_input.parent / storyboard
                 project_dir = storyboard.resolve().parent
         out_dir = Path(args.out_dir).expanduser().resolve() if args.out_dir else (project_dir / "renders")
+        from opsis.ui_controller import _opening_step
+
         state = load_state(
             resolved_input,
             out_dir,
+            step=_opening_step({
+                "input": str(resolved_input),
+                "out_dir": str(out_dir),
+                "profile": args.profile,
+                "backend": args.backend,
+            }),
             profile=args.profile,
             backend=args.backend,
         )

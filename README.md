@@ -162,7 +162,7 @@ opsis tui shots.json --out-dir renders --backend wangp-cli
 opsis tui shots.json --snapshot
 ```
 
-`opsis tui` shows passed/failed/retrying/active/pending counts, QA failure details, live WanGP denoise progress, and a warning when consecutive shots fail with the same code. Press `?` for the on-screen help. `q` detaches and leaves the render running; `x` stops it after confirmation. Reopening the TUI reattaches to a live `.tui-job.json` worker. The engineering contract is in the [terminal UI specification](docs/tui-spec.md).
+`opsis tui` shows passed/failed/retrying/active/pending/stale counts, QA failure details, live WanGP denoise progress, and a warning when consecutive shots fail with the same code. It opens on Keyframes when a still is missing or stale. `s` runs only the current step. Press `?` for the on-screen help. `q` detaches and leaves the render running; `x` stops it after confirmation. Reopening the TUI reattaches to a live `.tui-job.json` worker. The engineering contract is in the [terminal UI specification](docs/tui-spec.md).
 
 ## Hardware profiles
 
