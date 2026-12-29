@@ -181,9 +181,10 @@ def check_prop(
         detection = detect_prop(image_path, labels)
         threshold = _threshold("OPSIS_PROP_DETECT_THRESHOLD", 0.10)
         if detection is None or float(detection.get("score") or 0) < threshold:
-            return _result(prop, state=state, status="failed", reason="PROP_MISSING", confidence=(
+            missing = _result(prop, state=state, status="failed", reason="PROP_MISSING", confidence=(
                 None if detection is None else float(detection.get("score") or 0)
             ), bbox=None if detection is None else list(detection.get("bbox") or []) or None)
+            return _attach_scale(image_path, prop, missing)
         _torch, _transformers, image_mod = _import_runtime()
         image = image_mod.open(image_path).convert("RGB")
         bbox = [float(v) for v in detection["bbox"]]
@@ -208,7 +209,7 @@ def check_prop(
         )
     minimum = _threshold("OPSIS_PROP_SIMILARITY_MIN", 0.50)
     if similarity < minimum:
-        return _result(
+        return _attach_scale(image_path, prop, _result(
             prop,
             state=state,
             status="failed",
@@ -216,8 +217,8 @@ def check_prop(
             confidence=float(detection["score"]),
             similarity=similarity,
             bbox=bbox,
-        )
-    return _result(
+        ))
+    result = _result(
         prop,
         state=state,
         status="passed",
@@ -226,6 +227,72 @@ def check_prop(
         similarity=similarity,
         bbox=bbox,
     )
+    return _attach_scale(image_path, prop, result)
+
+
+def _box_size(bbox: list[float]) -> tuple[float, float]:
+    width = abs(float(bbox[2]) - float(bbox[0]))
+    height = abs(float(bbox[3]) - float(bbox[1]))
+    return width, height
+
+
+def check_scale(image_path: str | Path, prop: dict[str, Any], prop_bbox: list[float] | None) -> dict[str, Any]:
+    """Warn-only size check against a hand or person in the same frame."""
+    anchor_spec = prop.get("scale_anchor") if isinstance(prop.get("scale_anchor"), dict) else None
+    expected = None
+    if anchor_spec and anchor_spec.get("ref") == "adult_hand_width":
+        try:
+            expected = float(anchor_spec.get("ratio"))
+        except (TypeError, ValueError):
+            expected = None
+    skipped = {
+        "scale_status": "skipped",
+        "measured_ratio": None,
+        "expected_ratio": expected,
+        "anchor": None,
+    }
+    if expected is None or expected <= 0 or not prop_bbox or len(prop_bbox) < 4:
+        return skipped
+    try:
+        hand = detect_prop(image_path, ["hand", "adult hand"])
+        anchor = None
+        hand_width = None
+        if hand and hand.get("bbox"):
+            width, height = _box_size(list(hand["bbox"]))
+            hand_width = max(width, 1e-6)
+            anchor = "hand"
+        else:
+            person = detect_prop(image_path, ["person"])
+            if person and person.get("bbox"):
+                _width, height = _box_size(list(person["bbox"]))
+                hand_width = max(height / 18.0, 1e-6)
+                anchor = "person"
+        if hand_width is None:
+            return skipped
+        prop_width, prop_height = _box_size(list(prop_bbox))
+        measured = max(prop_width, prop_height) / hand_width
+    except PropQAUnavailable:
+        return skipped
+    except Exception:  # noqa: BLE001
+        return skipped
+    status = "OK" if abs(measured - expected) <= 0.40 * expected else "PROP_SCALE_DRIFT"
+    return {
+        "scale_status": status,
+        "measured_ratio": measured,
+        "expected_ratio": expected,
+        "anchor": anchor,
+    }
+
+
+def _attach_scale(image_path: str | Path, prop: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    scale = check_scale(image_path, prop, result.get("bbox"))
+    result["scale"] = scale
+    if scale.get("scale_status") == "PROP_SCALE_DRIFT":
+        warnings = list(result.get("warnings") or [])
+        if "PROP_SCALE_DRIFT" not in warnings:
+            warnings.append("PROP_SCALE_DRIFT")
+        result["warnings"] = warnings
+    return result
 
 
 def release() -> None:
