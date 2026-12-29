@@ -292,6 +292,76 @@ def i2v_t2v_fallback(model_type: str, image_start: Any) -> str | None:
     return None
 
 
+def _shot_has_hero_prop(shot: dict[str, Any], board: dict[str, Any]) -> bool:
+    props = shot.get("props") if isinstance(shot.get("props"), list) else []
+    if not props:
+        return False
+    bible_props: dict[str, Any] = {}
+    base = ((shot.get("_opsis") or {}).get("storyboard_dir")) or board.get("_storyboard_dir")
+    if base:
+        try:
+            from opsis.continuity import load_props_bible
+            from opsis.schema import load_props_bible_doc
+
+            raw = load_props_bible(board, Path(str(base)))
+            if raw:
+                bible, _warnings = load_props_bible_doc(raw)
+                bible_props = bible.get("props") if isinstance(bible.get("props"), dict) else {}
+        except Exception:  # noqa: BLE001
+            bible_props = {}
+    for item in props:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        if role not in {"hero", "supporting", "background"}:
+            prop = bible_props.get(str(item.get("id") or ""))
+            role = prop.get("tier") if isinstance(prop, dict) else None
+        if role == "hero":
+            return True
+    return False
+
+
+def _end_keyframe_path(shot: dict[str, Any], board: dict[str, Any]) -> Path | None:
+    base_raw = ((shot.get("_opsis") or {}).get("storyboard_dir")) or board.get("_storyboard_dir")
+    base = Path(str(base_raw)) if base_raw else None
+    declared = shot.get("end_keyframe")
+    if isinstance(declared, str) and declared.strip():
+        path = Path(declared.strip())
+        if not path.is_absolute() and base is not None:
+            path = base / path
+        return path if path.is_file() else None
+    if base is None:
+        return None
+    candidate = base / "keyframes" / f"{shot.get('id')}-end.png"
+    return candidate if candidate.is_file() else None
+
+
+def _apply_prop_end_frame(settings: dict[str, Any], shot: dict[str, Any], board: dict[str, Any]) -> dict[str, Any]:
+    notes = shot.get("_attachment_notes")
+    if not isinstance(notes, dict):
+        notes = {}
+        shot["_attachment_notes"] = notes
+    notes["prop_end_frame"] = False
+    if shot.get("lip_sync") or str(settings.get("model_type") or "").startswith(("infinitetalk", "s2v")):
+        return settings
+    prompt_type = str(settings.get("image_prompt_type") or "")
+    if prompt_type in {"V", "VE"}:
+        return settings
+    if prompt_type != "S" or not settings.get("image_start"):
+        return settings
+    if not _shot_has_hero_prop(shot, board):
+        return settings
+    if not model_supports_end_image(str(settings.get("model_type") or "")):
+        return settings
+    end_path = _end_keyframe_path(shot, board)
+    if end_path is None:
+        return settings
+    settings["image_end"] = str(end_path)
+    settings["image_prompt_type"] = "SE"
+    notes["prop_end_frame"] = True
+    return settings
+
+
 def wangp_settings_for_shot(shot: dict[str, Any], board: dict[str, Any], quality: str | None = None) -> dict[str, Any]:
     quality = normalize_quality(quality if quality is not None else board.get("quality"))
     preset = QUALITY_PRESETS[quality]
@@ -383,7 +453,8 @@ def wangp_settings_for_shot(shot: dict[str, Any], board: dict[str, Any], quality
             settings["image_refs"] = [str(image_start)]
     from opsis.scenes import apply_continuation_settings
 
-    return apply_continuation_settings(settings, shot, quality)
+    settings = apply_continuation_settings(settings, shot, quality)
+    return _apply_prop_end_frame(settings, shot, board)
 
 
 def wangp_qa_expectations(shot: dict[str, Any], board: dict[str, Any], quality: str | None = None) -> dict[str, Any]:
