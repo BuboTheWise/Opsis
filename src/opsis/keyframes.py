@@ -347,12 +347,27 @@ def keyframe_settings(
     if refs:
         # "I" means the reference images are people/objects. Unlike "KI",
         # it keeps the requested storyboard aspect ratio.
+        remove_bg = 0
+        if kept_props:
+            remove_bg = _prop_ref_remove_background(board)
         settings.update({
             "image_refs": refs,
             "video_prompt_type": "I",
-            "remove_background_images_ref": 0,
+            "remove_background_images_ref": remove_bg,
         })
     return settings
+
+
+def _prop_ref_remove_background(board: dict[str, Any]) -> int:
+    """1 removes prop-reference backgrounds. Env overrides the storyboard."""
+    raw = os.environ.get("OPSIS_PROP_REF_REMOVE_BG", "").strip()
+    if raw == "0":
+        return 0
+    if raw == "1":
+        return 1
+    if board.get("prop_ref_remove_background") is False:
+        return 0
+    return 1
 
 
 def verify_wangp_model(wangp_dir: Path, model: str) -> None:
