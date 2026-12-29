@@ -4,7 +4,7 @@ Source: a behavioral and craft analysis of *Working as Intended* by Telosapien (
 
 This note keeps abstract, structural takeaways only. It does not reproduce lyrics, frames, or audio, and the video was not downloaded. Measured shot data below comes from an ffmpeg scene-detect pass supplied with the study request: 37 shots, median 7.2 s, mean 7.3 s, min 1.8 s, max 18.6 s. Buckets: `<2 s`: 1, `2-4 s`: 6, `4-6 s`: 6, `6-8 s`: 18, `8 s or more`: 6. Hard cuts only, landing on downbeats or phrase starts.
 
-Demeanor is out of scope here. A separate change is adding a `composed-play` preset and a `closer` beat. This study only cross-references that work.
+Demeanor is out of scope here. Opsis already has the `claudia/composed-play` persona-direction preset and a `closer` beat. This study only cross-references that work.
 
 Comparison storyboard: v18a3 `shots.json` (45 shots, 330.072 s). Numbers come from `opsis craft-stats shots.json --anchor-set "hardware lab"`. Framing and camera labels are inferred from prompt text because v18a3 declares neither `framing` nor `camera_motion`. Nine v18a3 shots have no framing token in the keyframe line; even if every one of those were a close-up, CU+MCU+ECU would still sit near 51%, far from the 85-90% target.
 
@@ -103,7 +103,7 @@ Hands and drift are hidden with tight framing, quick cutaways after gestures, co
 
 The reference closer returns to the anchor set, holds a closed-mouth smile, then breaks the established rules. It lands because it breaks those rules.
 
-**How Opsis does this today:** no closer field, no rule-break flag, and no requirement that the last shot return to the anchor set. The separate `composed-play` / `closer` demeanor work is the acting half of this beat; it is not implemented here.
+**How Opsis does this today:** a shot may set `"beat": "closer"` under `persona_direction` to use the preset closing sequence. There is still no rule-break flag and no requirement that the last shot return to the anchor set. v18a3 does not set `persona_direction`.
 
 **Gap:** v18a3 ends on a rooftop close-up with a held lantern and a fade, after lab shots `shot-044` and `shot-045`. The last shot does not return to the home-base set, and it does not break a previously locked visual rule.
 
@@ -155,4 +155,4 @@ Each issue body names its card type (`spec:` or `FIX`) and carries acceptance cr
 - [#76](https://github.com/BuboTheWise/Opsis/issues/76) FIX: Make opsis lint warn when the last shot misses the anchor set (depends on #64)
 - [#78](https://github.com/BuboTheWise/Opsis/issues/78) FIX: Make opsis lint warn when a shot stacks more than one acting beat
 
-Demeanor stays on the separate `composed-play` / `closer` change.
+Demeanor stays on the existing `claudia/composed-play` preset and `closer` beat.
