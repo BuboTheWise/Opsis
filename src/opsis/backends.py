@@ -623,14 +623,19 @@ def wangp_python() -> str:
     return os.environ.get("OPSIS_WANGP_PYTHON") or sys.executable or "python3"
 
 
-def shot_timeout_s() -> float:
-    """Per-attempt WanGP timeout from OPSIS_SHOT_TIMEOUT_S (default 3600 s)."""
+def shot_timeout_s(quality: str | None = None) -> float:
+    """Per-attempt WanGP timeout from OPSIS_SHOT_TIMEOUT_S.
+
+    When the override is unset or invalid, final video renders default to
+    14400 seconds and every other quality defaults to 3600 seconds.
+    """
+    default = 14400.0 if quality == "final" else 3600.0
     raw = os.environ.get("OPSIS_SHOT_TIMEOUT_S", "").strip()
     try:
-        value = float(raw) if raw else 3600.0
+        value = float(raw) if raw else default
     except ValueError:
-        return 3600.0
-    return value if value > 0 else 3600.0
+        return default
+    return value if value > 0 else default
 
 
 def mmgp_profile_for(env: dict[str, str] | None) -> str | None:
@@ -910,13 +915,13 @@ class WanGPCliBackend(VideoBackend):
                 cmd,
                 cwd=str(self.wangp_dir.resolve()),
                 env=env,
-                timeout=shot_timeout_s(),
+                timeout=shot_timeout_s(self.quality),
                 stream=stream,
                 capture=captured,
                 capture_t0=t0,
             )
         except subprocess.TimeoutExpired:
-            failure = RenderResult(False, out_path, self.name, f"WanGP timed out after {shot_timeout_s():g}s and its process group was killed")
+            failure = RenderResult(False, out_path, self.name, f"WanGP timed out after {shot_timeout_s(self.quality):g}s and its process group was killed")
         except OSError as exc:
             failure = RenderResult(False, out_path, self.name, str(exc))
         log_text = "\n".join(captured)
