@@ -1638,7 +1638,12 @@ def run_multi_gpu(
         if rerender is not None and previous.get("allow_best_effort"):
             allow_best_effort = True
         if audio is None:
-            audio, _ = restore_audio(previous, board, storyboard, out)
+            from opsis.reuse import require_assembly_audio, storyboard_declares_audio
+
+            if storyboard_declares_audio(board):
+                audio = require_assembly_audio(board, storyboard)
+            else:
+                audio, _ = restore_audio(previous, board, storyboard, out)
         prev_preview = previous.get("preview")
         if test_count is None and not shot_ids and isinstance(prev_preview, dict):
             ids = [str(x) for x in prev_preview.get("shot_ids") or []]

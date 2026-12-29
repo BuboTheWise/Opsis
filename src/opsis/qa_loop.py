@@ -151,6 +151,7 @@ def produce(
     max_attempts: int = 3,
     allow_best_effort: bool = False,
     audio: str | Path | None = None,
+    no_audio: bool = False,
     unload_ollama: bool = True,
     ollama_url: str | None = None,
     restore_ollama: bool = True,
@@ -262,8 +263,16 @@ def produce(
     shots_dir.mkdir(parents=True, exist_ok=True)
 
     audio_already_sliced = False
-    if incremental and audio is None:
+    from opsis.reuse import require_assembly_audio, storyboard_declares_audio
+
+    if no_audio:
+        audio = None
+    elif audio is None and incremental and not storyboard_declares_audio(board):
         audio, audio_already_sliced = restore_audio(previous, board, board_path, out)
+    elif audio is None:
+        audio = require_assembly_audio(board, board_path)
+    else:
+        audio = require_assembly_audio(board, board_path, explicit=audio)
 
     reused: dict[str, tuple[Path, str]] = {}
     render_ids: list[str] = []

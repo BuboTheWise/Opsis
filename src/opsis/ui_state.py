@@ -193,15 +193,19 @@ def apply_event(state: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
             state["run"] = fresh
             run = state["run"]
         item_ids = [str(x) for x in (event.get("item_ids") or [])]
+        assemble_run = (event.get("step") or run.get("step")) == "assemble"
         if item_ids:
             run["item_ids"] = item_ids
             items = _item_map(state)
             for item_id in item_ids:
                 if item_id in items:
-                    items[item_id]["status"] = "queued"
-                    items[item_id]["render_s"] = None
-                    items[item_id]["render_started_elapsed_s"] = None
-                    items[item_id]["measured_duration_s"] = None
+                    if assemble_run:
+                        items[item_id]["assemble_status"] = None
+                    else:
+                        items[item_id]["status"] = "queued"
+                        items[item_id]["render_s"] = None
+                        items[item_id]["render_started_elapsed_s"] = None
+                        items[item_id]["measured_duration_s"] = None
         run["status"] = "running"
     elif event_type == "item":
         payload = event.get("item") or {}
@@ -209,7 +213,18 @@ def apply_event(state: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
         if not item_id:
             return state
         items = _item_map(state)
-        if item_id not in items:
+        assemble_run = (event.get("step") or run.get("step") or payload.get("stage")) == "assemble"
+        if assemble_run:
+            if item_id in items:
+                status = payload.get("status")
+                if status == "running":
+                    items[item_id]["assemble_status"] = "assembling"
+                elif status in {"passed", "reused"}:
+                    items[item_id]["assemble_status"] = "assembled"
+                elif status == "failed":
+                    items[item_id]["assemble_status"] = "failed"
+            # Phase ids such as concat are progress markers, not shot rows.
+        elif item_id not in items:
             created = make_item(
                 item_id,
                 stage=str(payload.get("stage") or "produce"),
@@ -262,9 +277,16 @@ def apply_event(state: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
         run["cancelled"] = bool(event.get("cancelled"))
         run["status"] = "passed" if event.get("exit_code") == 0 else "failed"
         items = _item_map(state)
+        assemble_run = (event.get("step") or run.get("step")) == "assemble"
         for item_id in list(run.get("item_ids") or []):
             item = items.get(str(item_id))
-            if item and item.get("status") == "running":
+            if not item:
+                continue
+            if assemble_run:
+                if item.get("assemble_status") == "assembling":
+                    item["assemble_status"] = "failed" if event.get("exit_code") != 0 else "assembled"
+                continue
+            if item.get("status") == "running":
                 item["status"] = "failed"
                 item["error"] = "cancelled" if run["cancelled"] else "run ended before item finished"
         if event.get("exit_code") == 0:
@@ -281,6 +303,16 @@ def apply_event(state: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
         run["elapsed_s"] = event.get("elapsed_s")
     if "eta_s" in event:
         run["eta_s"] = event.get("eta_s")
+    if event.get("message") is not None:
+        run["message"] = event.get("message")
+    if event.get("percent") is not None:
+        run["percent"] = event.get("percent")
+    if event.get("phase") is not None:
+        run["phase"] = event.get("phase")
+    if event.get("shot_index") is not None:
+        run["shot_index"] = event.get("shot_index")
+    if event.get("shot_total") is not None:
+        run["shot_total"] = event.get("shot_total")
     _recount(state)
     _set_step_status(state, event.get("step") or run.get("step"), run["status"])
     return state
@@ -312,6 +344,8 @@ class EventWriter:
         exit_code: int | None = None,
         cancelled: bool = False,
         message: str | None = None,
+        extra: dict[str, Any] | None = None,
+        eta_s: float | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             now = float(self.clock())
@@ -321,17 +355,20 @@ class EventWriter:
             if type == "item" and item:
                 item_id = str(item.get("id") or "")
                 status = item.get("status")
-                if item_id and status == "running" and item_id not in self._item_starts:
+                counts_for_eta = item_id in self._targets or not self._targets
+                if counts_for_eta and item_id and status == "running" and item_id not in self._item_starts:
                     self._item_starts[item_id] = now
-                if item_id and status in {"passed", "failed"} and item_id not in self._done:
+                if counts_for_eta and item_id and status in {"passed", "failed"} and item_id not in self._done:
                     started = self._item_starts.get(item_id, now)
                     self._durations.append(max(0.0, now - started))
                     self._durations = self._durations[-5:]
                     self._done.add(item_id)
-                if item_id and status == "reused":
+                if counts_for_eta and item_id and status == "reused":
                     self._done.add(item_id)
             eta: float | None
-            if type == "run_finished":
+            if eta_s is not None or (extra and "eta_s" in extra):
+                eta = eta_s if eta_s is not None else extra.get("eta_s")  # type: ignore[union-attr]
+            elif type == "run_finished":
                 eta = 0 if exit_code == 0 else None
             elif not self._durations:
                 eta = None
@@ -357,6 +394,10 @@ class EventWriter:
                 "cancelled": bool(cancelled),
                 "message": message,
             }
+            if extra:
+                for key, value in extra.items():
+                    if key not in event:
+                        event[key] = value
             if not self._disabled:
                 try:
                     with self.path.open("a", encoding="utf-8") as handle:

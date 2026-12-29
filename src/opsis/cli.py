@@ -352,6 +352,7 @@ def cmd_produce(args: argparse.Namespace) -> int:
                 max_attempts=max_attempts,
                 allow_best_effort=args.allow_best_effort,
                 audio=audio,
+                no_audio=bool(getattr(args, "no_audio", False)),
                 unload_ollama=not args.no_unload_ollama,
                 ollama_url=args.ollama_url,
                 restore_ollama=not args.no_restore_ollama,
@@ -585,11 +586,30 @@ def cmd_assemble(args: argparse.Namespace) -> int:
             if source == "manifest:last-attempt"
         ]
         target_manifest = Path(args.manifest) if args.manifest else Path(args.out).with_name("manifest.json")
+        from opsis.reuse import AudioResolveError, require_assembly_audio
+
+        try:
+            audio = require_assembly_audio(
+                board,
+                args.storyboard,
+                explicit=args.audio,
+                no_audio=bool(getattr(args, "no_audio", False)),
+                previous=source_manifest,
+                out_dir=Path(args.out).parent,
+            )
+        except AudioResolveError as exc:
+            payload = {
+                "ok": False,
+                "error": str(exc),
+                "next_actions": ["Pass --audio with the soundtrack, or --no-audio to export a silent video."],
+            }
+            _print(payload, args.json)
+            return 2
         manifest = assemble_video(
             board,
             clips,
             args.out,
-            audio=args.audio,
+            audio=audio,
             manifest_path=args.manifest,
             burn_lyrics=args.burn_lyrics,
             failed_shots=failed,
@@ -613,10 +633,30 @@ def cmd_assemble(args: argparse.Namespace) -> int:
             manifest["shot_order"] = [str(shot["id"]) for shot in board["shots"]]
             write_manifest({k: v for k, v in manifest.items() if k != "manifest_path"}, target_manifest)
     except (SchemaError, FileNotFoundError, RuntimeError, OSError, ValueError) as exc:
+        from opsis.assemble import AssembleError
+
         payload = {"ok": False, "error": str(exc), "next_actions": ["Pass --clips-dir with one passing clip per shot."]}
+        if isinstance(exc, AssembleError):
+            payload["phase"] = exc.phase
+            payload["error_tail"] = exc.tail
+            payload["next_actions"] = [f"Assemble failed during {exc.phase}. Fix the cause and rerun opsis assemble."]
+            if not args.json:
+                print(f"Assemble failed during {exc.phase}", file=sys.stderr)
+                if exc.tail:
+                    print(exc.tail, file=sys.stderr)
         _print(payload, args.json)
         return 2
-    _print(manifest, args.json)
+    if args.json:
+        _print(manifest, True)
+    else:
+        summary = (manifest.get("assemble_summary") or {}).get("text") or manifest.get("summary")
+        probe_check = (manifest.get("assemble_summary") or {}).get("probe_check")
+        if summary:
+            print(summary)
+        if probe_check:
+            print(probe_check)
+        if not summary:
+            _print(manifest, False)
     return 0
 
 
@@ -941,6 +981,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-best-effort", action="store_true")
     p.add_argument("--no-ship-on-fail", action="store_true", default=True, help="Default: refuse to ship if any shot fails all attempts")
     p.add_argument("--audio")
+    p.add_argument("--no-audio", action="store_true", help="Export a silent video even if the storyboard declares audio")
     p.add_argument("--ollama-url")
     p.add_argument("--no-unload-ollama", action="store_true")
     p.add_argument("--no-restore-ollama", action="store_true")
@@ -1066,6 +1107,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--clips-dir", required=True)
     p.add_argument("--out", default="final.mp4")
     p.add_argument("--audio")
+    p.add_argument("--no-audio", action="store_true", help="Export a silent video even if the storyboard declares audio")
     p.add_argument("--manifest")
     p.add_argument("--allow-best-effort", action="store_true")
     p.add_argument("--burn-lyrics", action="store_true", help="Burn lyric subtitles into the assembled video")
