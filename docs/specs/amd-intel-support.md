@@ -34,12 +34,21 @@ At commit `0af01ff` only the NVIDIA install works:
 - **HW-7** Every new profile and backend is added to `ALLOWED_PROFILES` and `ALLOWED_BACKENDS` in `src/opsis/schema.py`, `VALID_BACKENDS` in `src/opsis/ui_manifest.py`, the CLI choices, and the resume check in `src/opsis/cli.py`.
 - **HW-8** `opsis doctor` reports a `gpu_compute` check and checks the files of the installed engine only.
 - **HW-9** No path requires a patched kernel, a BIOS flash or an overclock.
+- **HW-10** `produce`, `keyframes`, `tui`, `queue init` and `worker` accept `--backend auto`. It means the config `render_backend`, else `wangp-cli`, and never `mock`. Docs, the Hermes skill and generated hints use `--backend auto`.
+- **HW-11** `opsis where --json` reports `render_backend` and `engine_dir`. It lists a missing engine only for the installed backend, so a ComfyUI or Vulkan install is not told WanGP is missing.
+- **HW-12** `opsis agent-test --backend real` uses the installed backend and treats every real backend as real. Expectations recorded for `wangp-cli` apply to the others.
+- **HW-13** Before downloading models, bootstrap compares free disk with the bytes still to fetch plus 10 GB, and stops with both numbers if short.
+- **HW-14** On `comfyui` and `sdcpp`, workers and `--shard` runs treat every non-lip-sync shot as renderable with the 5B model, without `--allow-5b-fallback`. Lip-sync shots still need that flag, so a hybrid swarm leaves them for a 24 GB node.
+- **HW-15** `opsis lint` accepts `--backend`. For `comfyui` and `sdcpp` it warns once per lip-sync shot that lip-sync will not render, and skips the lip-sync share warning from #74. `opsis storyboard --lip-sync-vocals` refuses on those backends with a one-line reason.
+- **HW-16** TUI behaviour shared with other tools lives in [Mitos](https://github.com/BuboTheWise/Mitos/blob/main/docs/DESIGN.md#hardware-status). Opsis only supplies `engine_status()`, picks the log parser and maps engine errors with `classify_engine_error`. Limits shown: `comfyui` is `5B only, no lip-sync`; `sdcpp` is `480p, no lip-sync`.
+- **HW-17** Each hardware run gets one row in the verification log.
 
 ## Discrete AMD
 
 - **AMD-1** Keep WanGP. Install per-gfx ROCm 10 wheels from `https://stable.repo.amd.com/rocm/whl-next/`: torch 2.13.0, torchvision 0.28.0, torchaudio 2.11.0.2, all `+rocm10.0.0`, on Python 3.12. This matches `docs/AMD-INSTALLATION.md` in the pinned WanGP. Pins live in `pins.json` under `torch_stacks.rocm`.
 - **AMD-2** Read the gfx target from `rocminfo`, falling back to `gfx_target_version` in `/sys/class/kfd/kfd/topology/nodes/*/properties`. `OPSIS_GFX` overrides it. An unknown target stops the install and names `OPSIS_GFX`.
 - **AMD-3** Install `torch[device-<gfx>]` and `torchvision[device-<gfx>]`. WanGP requirements install under a constraints file holding the pins. Both AMD profiles set `MIOPEN_FIND_MODE=FAST`.
+- **AMD-4** For `amd-rocm-*`, bootstrap creates the venv with Python 3.12 only, through `uv` when 3.12 is absent, and recreates an existing venv on another version.
 
 ## Intel
 
@@ -49,6 +58,9 @@ At commit `0af01ff` only the NVIDIA install works:
 - **INTEL-4** Keyframes use Qwen-Image 2512, or Qwen-Image-Edit 2511 with at most 3 references. These weights are about 20 GB each, so stills will be slow on integrated GPUs.
 - **INTEL-5** The managed ComfyUI server is a private child of one Opsis run. It listens on `127.0.0.1:8188`, lives for the whole run, and stops afterward. A server already answering at `OPSIS_COMFYUI_URL` is reused and left running.
 - **INTEL-6** Model pins live in `pins.json` under `comfyui`. `intel-xpu` has the `16gb` tier in `opsis capabilities`.
+- **INTEL-7** Before installing, bootstrap checks for the Level Zero loader (`libze_loader.so.1`) and the Intel GPU compute runtime (`libze_intel_gpu.so.1`). If either is missing it stops and prints the install command: `sudo pacman -S intel-compute-runtime level-zero-loader` on Arch, or the link `https://dgpu-docs.intel.com/` elsewhere.
+- **INTEL-8** The pinned ComfyUI weights total 73.4 GB. Each pin records `bytes` for HW-13.
+- **INTEL-9** `opsis storyboard --profile intel-xpu` is accepted.
 
 ## BC-250
 
@@ -85,13 +97,16 @@ Total is about 14.5 GB on disk. The video set is 9.2 GB and the image set is 5.3
 - **VK-4** Always pass `--backend <device>` with the first Vulkan device from `sd-cli --list-devices` whose description lacks `llvmpipe`. Never fall back to CPU silently.
 - **VK-5** Memory: `--max-vram 8` with auto-fit left on. Do not pass `--offload-to-cpu`, because CPU and GPU share the same 16 GB. Pithos budgets 8.7 GiB for the chat model, so the 9.2 GB video set depends on auto-fit and `strict_ollama_handoff`.
 - **VK-6** Video flags: `-M vid_gen --diffusion-model <video> --t5xxl <video_te> --vae <video_vae> --sampling-method lcm --steps 3 --cfg-scale 1 --sigmas 1,0.757,0.522,0 --fps 16 --vae-tiling --vae-tile-size 256x256`. This is the upstream FastWan preset. Quality presets do not change the steps. No negative prompt.
-- **VK-7** Video size is 832x480 for landscape and 480x832 for portrait at every quality. Frames follow `wangp_frame_plan` for `wan2.2-ti2v-5b`, capped at 81. QA expects exactly that size, fps and duration. Assembly scales to the storyboard size.
+- **VK-7** Video size is 832x480 for landscape and 480x832 for portrait at every quality. One generation is at most 81 frames. Longer shots are split by VK-14. QA expects exactly that size, 16 fps and the full shot duration. Assembly scales to the storyboard size.
 - **VK-8** Start image is `_continuation.image_start`, else `_attachments.image_start`, passed with `-i`. Without one, render text-to-video. Lip-sync shots render as image-to-video and set `_attachment_notes.sdcpp_lipsync_unsupported`. Prop end-frame conditioning is not used.
 - **VK-9** `sd-cli` writes `.avi`. `ffmpeg` converts it to H.264 `yuv420p` MP4 in a temp file, then renames it to the output path.
 - **VK-10** Image flags: `--diffusion-model <image> --llm <image_te> --vae <image_vae> --cfg-scale 1.0 --sampling-method euler --steps 4`. Size comes from `keyframe_resolution`. Pass the first 3 `image_refs`, each as `-r <path>`. Negative prompts and reference background removal are ignored.
 - **VK-11** A non-zero exit, a timeout (`shot_timeout_s`) or a missing output is a failed attempt carrying the last 20 log lines. Logs go to `<out>/.sdcpp/<shot>.log`.
 - **VK-12** `--profile bc250-16g` on non-BC-250 hardware with a Vulkan device also selects this path, so other machines can run the same baseline.
 - **VK-13** Out of scope for v1: 14B models, lip-sync, `sd-server`, and the prop pilot.
+- **VK-14** Storyboards target 6.5 s shots, so a shot needing more than 81 frames is split inside `SdCppBackend`. `total = ceil(duration_s * 16)`. The number of parts is `n = ceil((total - 1) / 80)`. Each part but the first starts from the last frame of the one before, and that repeated frame is dropped. Every part has `ceil((total + n - 1) / n)` frames, rounded up to 4n+1 and kept within 17..81. Part `k` uses seed `seed + k`. Each finished part is checkpointed in `<out>/.sdcpp/<shot>-<seed>/` and reused after a crash. The joined clip is trimmed to `total` frames.
+- **VK-15** A shot with `continue_from` starts from the last frame of that shot's finished clip when it exists. Otherwise it uses its own start image.
+- **VK-16** Prop QA needs PyTorch, which this path does not install. `opsis doctor` shows an informational `prop_qa` line, and `opsis keyframes` prints one warning per run when hero-prop shots skip QA. `./bootstrap.sh --with-prop-qa` installs CPU PyTorch and the `prop-qa` extra.
 
 ### Vulkan trial
 
@@ -160,8 +175,19 @@ The verdict is `go` only when all of these hold. Anything else is `no-go`.
 1. `out/verdict.txt` says `go`: every step finished and the 81-frame clip took at most 1800 s. At that limit, 60 shots take 30 hours on one board.
 2. `opsis qa out/clip_full.mp4 --width 832 --height 480 --fps 16 --duration 5 --json` passes. If `opsis` is not installed, run it from an Opsis checkout with `PYTHONPATH=src python -m opsis qa ...`.
 3. The kernel log shows no `amdgpu` ring timeout or GPU reset during the run.
+4. A person looks at `still.png`, `still_ref.png` and `clip_full.mp4` and answers yes to all four: the still shows one fox in snow; the second still shows the same-looking fox by a river; the clip has no melting, smearing or extra limbs for most of its length; the fox or camera visibly moves. An agent cannot answer these. Until a person does, the verdict is `needs-review`.
 
-On `no-go`, the integration issues that depend on the trial are closed as not planned. Possible later experiments, not part of this trial: the `taew2_2` tiny VAE, a smaller canvas, or a stills-only backend.
+The integration issues wait for a final `go`. On `no-go`, the integration issues that depend on the trial are closed as not planned. Possible later experiments, not part of this trial: the `taew2_2` tiny VAE, a smaller canvas, or a stills-only backend.
+
+## Smoke test
+
+Every post-install smoke test copies `agent-tests/fixtures/two-shot.json` to a temp `shots.json`, sets `width` 832, `height` 480 and `fps` 16, and runs:
+
+```sh
+opsis doctor --json
+opsis keyframes shots.json --backend auto --test 1 --json
+opsis produce shots.json --backend auto --quality draft --test 1 --max-attempts 1 --no-audio --json
+```
 
 ## Verification log
 

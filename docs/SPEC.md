@@ -119,7 +119,8 @@ Planned hardware support, all [UNVERIFIED] and detailed in [specs/amd-intel-supp
 - Discrete AMD installs per-gfx ROCm 10 PyTorch wheels and keeps WanGP.
 - Intel Arc and Xe GPUs get an `intel-xpu` profile using PyTorch XPU and ComfyUI.
 - `bc250-16g` moves from ROCm to Vulkan if a hardware trial passes. ROCm on a BC-250 becomes opt-in through `OPSIS_BC250_TORCH_INDEX`. Without either, the board installs as `cpu-orchestrator`.
-- Every install ends with a GPU check, and the config records `render_backend` as the default for `produce`, `keyframes`, the TUI and workers.
+- Every install ends with a GPU check, and the config records `render_backend` as the default for `produce`, `keyframes`, the TUI and workers. `--backend auto` selects it explicitly.
+- Shared TUI hardware status comes from Mitos.
 
 ## Terminal UI
 
