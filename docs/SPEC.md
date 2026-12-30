@@ -1,6 +1,6 @@
 # Opsis specification
 
-Opsis orchestrates local video generation. WanGP is the render engine. Opsis owns planning, VRAM handoff, QA, retries, assembly, and provenance.
+Opsis orchestrates local video generation. WanGP is the render engine on NVIDIA and discrete AMD. Planned ComfyUI (Intel) and Vulkan (BC-250) engines are specified in [specs/amd-intel-support.md](specs/amd-intel-support.md). Opsis owns planning, VRAM handoff, QA, retries, assembly, and provenance.
 
 ## Schemas
 
@@ -56,8 +56,8 @@ A props bible is a JSON object with `"schema": "opsis-props/2"` and a `props` ob
 
 - `schema`: `opsis-job/1`
 - `storyboard`: path to shots.json
-- `backend`: `mock`, `wangp-cli`, `wangp-mcp`, or `comfyui`
-- `profile`: `24gb-3090`, `16gb`, `plan-only`, `nvidia-24g`, `nvidia-16g`, `nvidia-12g`, `amd-rocm-24g`, `amd-rocm-16g`, `bc250-16g`, or `cpu-orchestrator`
+- `backend`: `mock`, `wangp-cli`, `wangp-mcp`, or `comfyui`. Planned: `sdcpp`.
+- `profile`: `24gb-3090`, `16gb`, `plan-only`, `nvidia-24g`, `nvidia-16g`, `nvidia-12g`, `amd-rocm-24g`, `amd-rocm-16g`, `bc250-16g`, or `cpu-orchestrator`. Planned: `intel-xpu`.
 - `max_attempts`: integer, default 3
 - `audio`: optional soundtrack
 
@@ -75,7 +75,8 @@ A props bible is a JSON object with `"schema": "opsis-props/2"` and a `props` ob
 
 - `WanGPCliBackend` writes a WanGP settings JSON and runs `python wgp.py --process <queue> --output-dir <dir>`.
 - `WanGPMcpBackend` posts a JSON-RPC `tools/call` to a WanGP MCP endpoint.
-- `ComfyUIApiBackend` posts a workflow to ComfyUI `/prompt`.
+- `ComfyUIApiBackend` posts a workflow to ComfyUI `/prompt`. It is a placeholder today. The planned real backend renders Wan 2.2 TI2V-5B and Qwen-Image keyframes on Intel XPU.
+- Planned: `SdCppBackend` (`sdcpp`) runs stable-diffusion.cpp on Vulkan, with FastWan 2.2 TI2V-5B for video and FLUX.2 Klein 4B for keyframes. It ships only if the BC-250 trial passes.
 - `MockVideoBackend` writes deterministic MP4 clips with ffmpeg for tests.
 
 ## Craft stats
@@ -112,6 +113,13 @@ Trim each chosen clip to its storyboard duration, scale to the storyboard size, 
 Autodetection picks the supported GPU with the most memory. `--profile`, `--gpu`, `OPSIS_PROFILE`, and `OPSIS_GPU` override that choice. The resolved selection is stored as `profile`, `gpu_index`, `backend`, and `device_env`.
 
 `bc250-16g` unloads Ollama before every render attempt.
+
+Planned hardware support, all [UNVERIFIED] and detailed in [specs/amd-intel-support.md](specs/amd-intel-support.md):
+
+- Discrete AMD installs per-gfx ROCm 10 PyTorch wheels and keeps WanGP.
+- Intel Arc and Xe GPUs get an `intel-xpu` profile using PyTorch XPU and ComfyUI.
+- `bc250-16g` moves from ROCm to Vulkan if a hardware trial passes. ROCm on a BC-250 becomes opt-in through `OPSIS_BC250_TORCH_INDEX`. Without either, the board installs as `cpu-orchestrator`.
+- Every install ends with a GPU check, and the config records `render_backend` as the default for `produce`, `keyframes`, the TUI and workers.
 
 ## Terminal UI
 
