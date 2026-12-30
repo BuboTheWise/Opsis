@@ -28,18 +28,18 @@ At commit `0af01ff` only the NVIDIA install works:
 - **HW-1** Every install that renders ends with a GPU check. For PyTorch paths, `python -m opsis.gpu_smoke cuda|rocm|xpu` runs a 256x256 matmul and returns `{ok, device, torch, error}`. For the Vulkan path, `sd-cli --list-devices` must list a Vulkan device that is not a software renderer (`llvmpipe`).
 - **HW-2** The NVIDIA path does not change, apart from HW-1.
 - **HW-3** Engines and weights are pinned in `pins.json`. Bundled weights are Apache-2.0 or MIT.
-- **HW-4** `bootstrap.sh` records `render_backend` in the Opsis config. `save_config` preserves it. When `--backend` is omitted or `auto`, `produce`, `keyframes`, the TUI and queue workers use it. An explicit flag or a backend recorded in a manifest wins. Without `render_backend`, behavior is unchanged.
+- **HW-4** `bootstrap.sh` records `render_backend` in the Opsis config. `save_config` preserves it. When `--backend` is omitted, a backend recorded in a manifest wins, else `render_backend`, else `wangp-cli` (unchanged). An explicit `--backend <name>` always wins.
 - **HW-5** Non-WanGP backends go through the same QA, retry, atomic per-shot checkpoint, resume and detached-job paths as WanGP. `is_real_backend(name_or_engine)` replaces `wangp-cli` checks for QA expectations, quality and frame planning. WanGP-only setup stays gated on WanGP.
 - **HW-6** Ollama handoff applies to every real backend, for keyframes and video.
 - **HW-7** Every new profile and backend is added to `ALLOWED_PROFILES` and `ALLOWED_BACKENDS` in `src/opsis/schema.py`, `VALID_BACKENDS` in `src/opsis/ui_manifest.py`, the CLI choices, and the resume check in `src/opsis/cli.py`.
 - **HW-8** `opsis doctor` reports a `gpu_compute` check and checks the files of the installed engine only.
 - **HW-9** No path requires a patched kernel, a BIOS flash or an overclock.
-- **HW-10** `produce`, `keyframes`, `tui`, `queue init` and `worker` accept `--backend auto`. It means the config `render_backend`, else `wangp-cli`, and never `mock`. Docs, the Hermes skill and generated hints use `--backend auto`.
+- **HW-10** `produce`, `keyframes`, `tui`, `queue init` and `worker` accept `--backend auto`. An explicit `--backend auto` resolves to config `render_backend`, else `wangp-cli`, and never `mock` (even if a prior manifest recorded `mock`). Docs, the Hermes skill and generated hints use `--backend auto`.
 - **HW-11** `opsis where --json` reports `render_backend` and `engine_dir`. It lists a missing engine only for the installed backend, so a ComfyUI or Vulkan install is not told WanGP is missing.
 - **HW-12** `opsis agent-test --backend real` uses the installed backend and treats every real backend as real. Expectations recorded for `wangp-cli` apply to the others.
 - **HW-13** Before downloading models, bootstrap compares free disk with the bytes still to fetch plus 10 GB, and stops with both numbers if short.
 - **HW-14** On `comfyui` and `sdcpp`, workers and `--shard` runs treat every non-lip-sync shot as renderable with the 5B model, without `--allow-5b-fallback`. Lip-sync shots still need that flag, so a hybrid swarm leaves them for a 24 GB node.
-- **HW-15** `opsis lint` accepts `--backend`. For `comfyui` and `sdcpp` it warns once per lip-sync shot that lip-sync will not render, and skips the lip-sync share warning from #74. `opsis storyboard --lip-sync-vocals` refuses on those backends with a one-line reason.
+- **HW-15** `opsis lint` accepts `--backend`. For `comfyui` and `sdcpp` it warns once per lip-sync shot that lip-sync will not render, and skips the lip-sync share warning from #74. `opsis storyboard --lip-sync-vocals` refuses with a one-line reason when `--profile` is `intel-xpu` or `bc250-16g`, or when `--profile` is omitted/`auto` and config `render_backend` is `comfyui` or `sdcpp`.
 - **HW-16** TUI behaviour shared with other tools lives in [Mitos](https://github.com/BuboTheWise/Mitos/blob/main/docs/DESIGN.md#hardware-status). Opsis only supplies `engine_status()`, picks the log parser and maps engine errors with `classify_engine_error`. Limits shown: `comfyui` is `5B only, no lip-sync`; `sdcpp` is `480p, no lip-sync`.
 - **HW-17** Each hardware run gets one row in the verification log.
 
