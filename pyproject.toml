@@ -10,7 +10,9 @@ readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 authors = [{ name = "BuboTheWise", email = "bubo.the.wise@gmail.com" }]
-dependencies = []
+dependencies = [
+  "mitos @ git+https://github.com/BuboTheWise/Mitos.git@v0.1.0",
+]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]

@@ -33,7 +33,9 @@ def test_pyproject_tui_extra() -> None:
 
     data = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
     assert data["project"]["optional-dependencies"]["tui"] == ["textual>=0.86,<9"]
-    assert data["project"]["dependencies"] == []
+    assert data["project"]["dependencies"] == [
+        "mitos @ git+https://github.com/BuboTheWise/Mitos.git@v0.1.0",
+    ]
     assert data["project"]["optional-dependencies"]["dev"] == ["pytest>=8.0"]
 
 

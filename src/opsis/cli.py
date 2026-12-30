@@ -1471,6 +1471,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--snapshot", action="store_true", help="Print ui-state/1 JSON and exit")
     p.set_defaults(func=cmd_tui)
 
+    p = sub.add_parser("next", help="Print the guided next action")
+    p.add_argument("input", nargs="?", default="shots.json")
+    p.add_argument("--out-dir", default=None)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_next)
+
     from opsis.distributed_cli import add_distributed_parsers
 
     add_distributed_parsers(sub)
@@ -1601,6 +1607,19 @@ def _validate_progress_path(args: argparse.Namespace, path: Path) -> str | None:
         except OSError:
             continue
     return None
+
+
+def cmd_next(args: argparse.Namespace) -> int:
+    from opsis.mitos_guide import opsis_next_payload
+
+    input_path = Path(args.input).expanduser().resolve()
+    out_dir = Path(args.out_dir).expanduser().resolve() if args.out_dir else (input_path.parent / "renders")
+    payload = opsis_next_payload({"input": str(input_path), "out_dir": str(out_dir)})
+    if args.json:
+        _print(payload, True)
+    else:
+        print(payload["action"]["what"])
+    return 0 if payload.get("ok") else 1
 
 
 def cmd_tui(args: argparse.Namespace) -> int:
