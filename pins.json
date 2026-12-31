@@ -84,6 +84,45 @@
         "24gb-3090",
         "nvidia-24g"
       ]
+    },
+    "amd-kimi-k3": {
+      "repo": "ROCm/MAD",
+      "license": "Apache-2.0",
+      "role": "AMD ROCm inference engine for MI300X/MI350X; MAD commit a20c885 (PR #186)",
+      "optional": true,
+      "profiles": ["amd-rocm-24g"],
+      "files": [
+        {"path": "MAD", "sha": "a20c8858951a6d359240899fa7b1c1267df45677", "type": "git-checkout"}
+      ]
+    },
+    "intel-xpu-vllm": {
+      "repo": "localai-org/vllm.cpp",
+      "license": "MIT",
+      "role": "Intel XPU Vulkan inference engine; vllm.cpp commit b11765 (Vulkan backend)",
+      "optional": true,
+      "profiles": ["intel-xpu"],
+      "files": [
+        {"path": "vllm.cpp", "sha": "b11765", "type": "git-checkout"}
+      ]
+    }
+  },
+  "engine_pins": {
+    "nvidia-cuda": {
+      "name": "WanGP",
+      "url": "https://github.com/deepbeepmeep/Wan2GP.git",
+      "commit": "339dd1d7e6927d17ec4f2ef5838bf043996b3b58"
+    },
+    "amd-rocm": {
+      "name": "MAD",
+      "url": "https://github.com/ROCm/MAD.git",
+      "commit": "a20c8858951a6d359240899fa7b1c1267df45677",
+      "note": "AMD Instinct MI300X/MI350X ROCm engine; PR #186 Kimi-K3 support"
+    },
+    "intel-xpu": {
+      "name": "vllm.cpp",
+      "url": "https://github.com/localai-org/vllm.cpp.git",
+      "commit": "b11765",
+      "note": "Intel XPU Vulkan backend with llama.cpp-style portability"
     }
   },
   "profiles": {
@@ -184,6 +223,18 @@
       "mmgp": "low-vram",
       "strict_ollama_handoff": true
     },
+    "intel-xpu": {
+      "vram_gb": 16,
+      "backend": "xpu",
+      "default_models": [
+        "wan2.2-ti2v-5b"
+      ],
+      "resolution": "832x480",
+      "fps": 24,
+      "offload": true,
+      "vulkan": true,
+      "llama_cpp": true
+    },
     "cpu-orchestrator": {
       "vram_gb": 0,
       "backend": "cpu",
@@ -193,5 +244,9 @@
       "offload": true,
       "note": "Lightweight install for storyboard, QA, assemble, and remote handoff. No CUDA or ROCm PyTorch wheels."
     }
-  }
+  },
+  "files": [
+    {"path": "pins.json", "sha": null, "type": "json"},
+    {"path": "README.md", "sha": null, "type": "markdown"}
+  ]
 }
