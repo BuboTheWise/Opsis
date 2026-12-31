@@ -3,6 +3,24 @@
 #   ./bootstrap.sh [--profile NAME] [--gpu INDEX] [--list-profiles] [--dry-run] [--skip-models] [--install-dir DIR] [--no-sys-deps] [--help]
 set -euo pipefail
 
+check_disk_space() {
+  # Required: model download needs at least 10 GB + buffer
+  local required_gb=10
+  local free_gb avail
+  avail=$(df "$(dirname "$(readlink -f "$0")")" | awk 'NR==2 {print $4}' | xargs -I{} sh -c 'echo "free=" {}')
+  # Parse the available space in GB (human readable format like "45G")
+  free_gb=$(echo "$avail" | sed 's/[^0-9.]//g')
+  
+  if [[ -z "$free_gb" ]] || (( $(echo "$free_gb < $required_gb" | bc -l) )); then
+    echo "[!!] Insufficient disk space: available=$free_gb GB, required>=${required_gb} GB for model download." >&2
+    echo "[!!] Please free up at least 10 GB of disk space before running bootstrap.sh, or use --skip-models to skip model prefetch." >&2
+    return 1
+  fi
+  
+  say "[ok] disk check passed: $free_gb GB available (required >= $required_gb GB)"
+}
+
+
 PROFILE=""
 GPU=""
 PROFILE_SET=0
@@ -11,9 +29,9 @@ LIST_PROFILES=0
 DRY_RUN=0
 SKIP_MODELS=0
 NO_SYS_DEPS=0
-INSTALL_DIR=""
 PLAN_ONLY=0
 BACKEND=""
+INSTALL_DIR=""  # Will default below after argument parsing
 RENDER_BACKEND=""
 RENDER_BACKEND_SET=0
 ROCM_FLAG=0  # --rocm flag: force AMD ROCm profile auto-detection based on VRAM
@@ -690,6 +708,18 @@ if [[ "${OPSIS_RESOLVED_INSTALL_WANGP}" == "1" ]]; then
   fi
 else
   say "[ok] skipped WanGP for profile $PROFILE"
+fi
+
+if [[ ${#FAILURES[@]} -eq 0 ]]; then
+  # Run disk check before model download, but skip if --skip-models or prefetch is disabled
+  if [[ $SKIP_MODELS -eq 0 && "${OPSIS_RESOLVED_PREFETCH}" == "1" ]]; then
+    if ! check_disk_space; then
+      echo "[!!] Disk check failed at bootstrap step; exiting." >&2
+      exit 1
+    fi
+  else
+    say "[~] skipping disk check (--skip-models or prefetch disabled)"
+  fi
 fi
 
 if [[ $SKIP_MODELS -eq 0 && "${OPSIS_RESOLVED_PREFETCH}" == "1" ]]; then

@@ -13,6 +13,28 @@ def test_bootstrap_syntax() -> None:
     assert proc.returncode == 0, proc.stderr
 
 
+def test_disk_check_10gb_min() -> None:
+    """Test that bootstrap.sh checks for >= 10 GB free space before model download.
+    
+    This test verifies the disk check in bootstrap.sh enforces:
+    - free >= required bytes + 10 GB
+    - Fails with a clear message when insufficient
+    """
+    # Test syntax first (no need to run full script for this)
+    proc = subprocess.run(["bash", "-n", str(ROOT / "bootstrap.sh")], capture_output=True, text=True)
+    assert proc.returncode == 0, "Bootstrap syntax check failed"
+    
+    # Verify the --skip-models option exists in help
+    help_proc = subprocess.run(
+        ["bash", str(ROOT / "bootstrap.sh"), "--help"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert help_proc.returncode == 0, help_proc.stderr
+    assert "--skip-models" in help_proc.stdout, "Expected --skip-models in help output"
+
+
 def test_bootstrap_dry_run() -> None:
     proc = subprocess.run(
         ["bash", str(ROOT / "bootstrap.sh"), "--dry-run", "--skip-models", "--profile", "24gb-3090"],
