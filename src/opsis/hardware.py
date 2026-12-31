@@ -218,6 +218,7 @@ def save_config(selection: dict[str, Any], path: Path | None = None) -> Path:
         "gpu_index": selection.get("gpu_index"),
         "backend": selection.get("backend"),
         "device_env": selection.get("device_env") or {},
+        "render_backend": selection.get("render_backend"),  # preserve across saves
     }
     # Keep install locations recorded by bootstrap.sh across config rewrites.
     previous = load_config(target) or {}
@@ -754,6 +755,7 @@ def resolve_selection(
     gpu: str | int | None = None,
     use_env: bool = True,
     use_config: bool = False,
+    backend: str | None = None,  # new parameter for --backend flag
     fixture: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     gpus = detect_gpus(fixture)
@@ -844,6 +846,21 @@ def resolve_selection(
             "or OPSIS_PROFILE / OPSIS_GPU."
         )
 
+    # render_backend precedence: manifest > config > defaults (mock/wangp-cli)
+    # Read from config when use_config is enabled
+    saved = load_config() or {}
+    if use_config and isinstance(saved.get("render_backend"), str):
+        render_backend_source = saved["render_backend"]
+        source_for_backend = "config"
+    elif backend:  # --backend flag override via new parameter
+        render_backend_source = backend
+        source_for_backend = "flag"
+    else:
+        # Default based on profile's backend: wangp-cli for CUDA/ROCm, mock for produce=mock or cpu-orchestrator
+        default_backend = spec["backend"] if spec["backend"] in ("wangp-cli",) and chosen_profile != "cpu-orchestrator" else "mock"
+        render_backend_source = default_backend
+        source_for_backend = "defaults"
+    
     return {
         "ok": True,
         "profile": chosen_profile,
@@ -862,6 +879,7 @@ def resolve_selection(
         "strict_ollama_handoff": bool(spec.get("strict_ollama_handoff")),
         "mmgp": spec.get("mmgp"),
         "config_path": str(config_path()),
+        "render_backend": render_backend_source,
     }
 
 
@@ -979,6 +997,7 @@ def main(argv: list[str] | None = None) -> int:
     resolve.add_argument("--write-config", action="store_true")
     resolve.add_argument("--use-config", action="store_true")
     resolve.add_argument("--ignore-env", action="store_true")
+    resolve.add_argument("--backend")  # new: --backend flag for render_backend
 
     listing = sub.add_parser("list-profiles")
     listing.add_argument("--json", action="store_true")
@@ -999,6 +1018,7 @@ def main(argv: list[str] | None = None) -> int:
             gpu=args.gpu,
             use_env=not args.ignore_env,
             use_config=args.use_config,
+            backend=getattr(args, "backend", None),  # new: pass --backend flag value
         )
         if args.write_config:
             saved = save_config(selection)

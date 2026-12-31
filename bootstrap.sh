@@ -13,6 +13,9 @@ SKIP_MODELS=0
 NO_SYS_DEPS=0
 INSTALL_DIR=""
 PLAN_ONLY=0
+BACKEND=""
+RENDER_BACKEND=""
+RENDER_BACKEND_SET=0
 
 usage() {
   cat <<'EOF'
@@ -60,6 +63,16 @@ while [[ $# -gt 0 ]]; do
     --gpu=*)
       GPU="${1#*=}"
       GPU_SET=1
+      shift
+      ;;
+    --render-backend|--backend)
+      BACKEND="${2:-}"
+      RENDER_BACKEND_SET=1
+      shift 2
+      ;;
+    --render-backend=*)
+      RENDER_BACKEND="${1#*=}"
+      RENDER_BACKEND_SET=1
       shift
       ;;
     --list-profiles) LIST_PROFILES=1; shift ;;
@@ -155,6 +168,10 @@ resolve_hardware() {
   fi
   if [[ $GPU_SET -eq 1 && -n "$GPU" ]]; then
     args+=(--gpu "$GPU")
+  fi
+  # Add --backend flag for render_backend precedence: manifest > config > defaults
+  if [[ $RENDER_BACKEND_SET -eq 1 && -n "$RENDER_BACKEND" ]]; then
+    args+=(--backend "$RENDER_BACKEND")
   fi
   if [[ $DRY_RUN -eq 0 && $LIST_PROFILES -eq 0 && $PLAN_ONLY -eq 0 ]]; then
     args+=(--write-config)

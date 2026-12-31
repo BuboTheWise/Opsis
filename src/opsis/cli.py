@@ -310,9 +310,28 @@ def cmd_qa_stats(args: argparse.Namespace) -> int:
 
 def _resolve_produce_inputs(args: argparse.Namespace) -> tuple[Path, str, int, Path | None]:
     target = Path(args.input)
-    backend = args.backend
+    raw_backend = args.backend
     max_attempts = args.max_attempts
     audio = Path(args.audio) if args.audio else None
+    
+    # Handle --backend auto: resolves to config render_backend else wangp-cli (never mock)
+    def _resolve_backend(raw: str | None) -> str:
+        if raw == "auto":
+            from opsis.hardware import load_config, config_path
+            saved = load_config() or {}
+            rendered = saved.get("render_backend")
+            if rendered and rendered in {"mock", "wangp-cli", "wangp-mcp", "comfyui"}:
+                return rendered
+            # auto -> wangp-cli (default for GPU profiles)
+            return "wangp-cli"
+        # Explicit --backend <name> always wins
+        if raw is not None:
+            return raw
+        # Omitted --backend: use mock as legacy default (until job or config specifies otherwise)
+        return "mock"
+    
+    backend = _resolve_backend(raw_backend)
+    
     if target.suffix == ".json":
         doc = load_json(target)
         if isinstance(doc, dict) and doc.get("schema") == "opsis-job/1":
@@ -320,15 +339,17 @@ def _resolve_produce_inputs(args: argparse.Namespace) -> tuple[Path, str, int, P
             storyboard = Path(job["storyboard"])
             if not storyboard.is_absolute():
                 storyboard = target.parent / storyboard
-            backend = args.backend or job.get("backend", "mock")
+            # Job backend overrides auto resolution unless --backend explicit is set
+            if raw_backend is None:
+                backend = job.get("backend", backend)  # keep resolved or job default
             if args.max_attempts is None:
                 max_attempts = int(job.get("max_attempts", 3))
             if audio is None and job.get("audio"):
                 audio = Path(job["audio"])
                 if not audio.is_absolute():
                     audio = target.parent / audio
-            return storyboard, backend or "mock", int(max_attempts or 3), audio
-    return target, backend or "mock", int(max_attempts or 3), audio
+            return storyboard, backend, int(max_attempts or 3), audio
+    return target, backend, int(max_attempts or 3), audio
 
 
 def cmd_prop_pilot(args: argparse.Namespace) -> int:
@@ -983,11 +1004,31 @@ def cmd_keyframes(args: argparse.Namespace) -> int:
     from opsis.keyframes import generate_keyframes
 
     try:
-        storyboard, _, _, _ = _resolve_produce_inputs(args) if _is_job(args.input) else (Path(args.input), "", 0, None)
+        # Use job inputs if present, otherwise fall back to args
+        storyboard, raw_backend, _, _ = _resolve_produce_inputs(args) if _is_job(args.input) else (Path(args.input), "mock", 0, None)
+        
         out = Path(args.out_dir) if args.out_dir else Path(storyboard).resolve().parent / "keyframes"
         from opsis.distributed_cli import validate_render_flags
-
+        
         validate_render_flags(args)
+        
+        # Resolve --backend auto to config render_backend else wangp-cli (never mock)
+        def _resolve_backend(raw: str | None) -> str:
+            if raw == "auto":
+                from opsis.hardware import load_config
+                saved = load_config() or {}
+                rendered = saved.get("render_backend")
+                if rendered and rendered in {"mock", "wangp-cli", "wangp-mcp", "comfyui"}:
+                    return rendered
+                # auto -> wangp-cli (default for GPU profiles)
+                return "wangp-cli"
+            # Explicit --backend <name> always wins
+            if raw is not None:
+                return raw
+            # Omitted --backend: use mock as legacy default
+            return "mock"
+        
+        backend_name = _resolve_backend(raw_backend)
         if args.gpus is not None:
             from opsis.distributed import run_multi_gpu
 
@@ -996,7 +1037,7 @@ def cmd_keyframes(args: argparse.Namespace) -> int:
                 out,
                 args.gpus,
                 stage="keyframes",
-                backend_name="wangp-cli" if args.backend == "auto" else args.backend,
+                backend_name=backend_name,  # Use resolved backend
                 profile=args.profile,
                 shot_ids=args.shots,
                 test_count=args.test,
@@ -1011,7 +1052,7 @@ def cmd_keyframes(args: argparse.Namespace) -> int:
             manifest, code = generate_keyframes(
                 storyboard,
                 out,
-                backend_name=args.backend,
+                backend_name=backend_name,  # Use resolved backend
                 shot_ids=args.shots,
                 test_count=args.test,
                 persona=args.persona,
@@ -1624,7 +1665,25 @@ def cmd_next(args: argparse.Namespace) -> int:
 
 def cmd_tui(args: argparse.Namespace) -> int:
     from opsis.ui_manifest import load_state
-
+    
+    # Resolve --backend auto to config render_backend else wangp-cli (never mock)
+    raw_backend = getattr(args, 'backend', None)
+    def _resolve_backend(raw: str | None) -> str:
+        if raw == "auto":
+            from opsis.hardware import load_config
+            saved = load_config() or {}
+            rendered = saved.get("render_backend")
+            if rendered and rendered in {"mock", "wangp-cli", "wangp-mcp", "comfyui"}:
+                return rendered
+            # auto -> wangp-cli (default for GPU profiles)
+            return "wangp-cli"
+        # Explicit --backend <name> always wins
+        if raw is not None:
+            return raw
+        # Omitted --backend: use mock as legacy default (until job or config specifies otherwise)
+        return "mock"
+    backend = _resolve_backend(raw_backend)
+    
     input_path = Path(args.input).expanduser()
     try:
         resolved_input = input_path.resolve()
@@ -1641,7 +1700,7 @@ def cmd_tui(args: argparse.Namespace) -> int:
                 project_dir = storyboard.resolve().parent
         out_dir = Path(args.out_dir).expanduser().resolve() if args.out_dir else (project_dir / "renders")
         from opsis.ui_controller import _opening_step
-
+        
         state = load_state(
             resolved_input,
             out_dir,
@@ -1649,10 +1708,10 @@ def cmd_tui(args: argparse.Namespace) -> int:
                 "input": str(resolved_input),
                 "out_dir": str(out_dir),
                 "profile": args.profile,
-                "backend": args.backend,
+                "backend": backend,  # Use resolved backend (auto->config or wangp-cli)
             }),
             profile=args.profile,
-            backend=args.backend,
+            backend=backend,  # Pass resolved backend
         )
     except ValueError as exc:
         print(f"opsis tui: {exc}", file=sys.stderr)
