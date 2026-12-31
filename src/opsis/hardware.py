@@ -27,6 +27,7 @@ PROFILE_ORDER = (
     "nvidia-24g",
     "nvidia-16g",
     "nvidia-12g",
+    "intel-xpu",  # Intel XPU added before AMD ROCm for priority ordering
     "amd-rocm-24g",
     "amd-rocm-16g",
     "bc250-16g",
@@ -149,6 +150,28 @@ PROFILES: dict[str, dict[str, Any]] = {
             "HSA_OVERRIDE_GFX_VERSION": "10.1.3",
             "OPSIS_WANGP_MMGP": "low-vram",
             "OPSIS_MEMORY_BUDGET_GB": "12",
+        },
+    },
+    "intel-xpu": {
+        "name": "intel-xpu",
+        "backend": "xpu",
+        "summary": "Intel Arc/Xe GPUs (Xe architecture) with Vulkan and Level Zero.",
+        "models": "PyTorch XPU + stable-diffusion.cpp (sd-cli)",
+        "torch": "xpu",
+        "torch_index": "https://download.pytorch.org/whl/xpu",
+        "install_torch": True,
+        "install_wangp": False,  # Intel uses vllm.cpp engine
+        "prefetch_models": True,
+        "mmgp": None,
+        "offload": True,
+        "resolution": "832x480",
+        "strict_ollama_handoff": False,
+        "vulkan": True,
+        "env": {
+            "OPSIS_HARDWARE_PROFILE": "intel-xpu",
+            "OPSIS_XPU": "1",
+            "PYTORCH_XPU": "1",
+            "VISIBLE_DEVICES_PATTERN": "*",
         },
     },
     "cpu-orchestrator": {
@@ -686,6 +709,17 @@ def profile_for_gpu(gpu: dict[str, Any]) -> str | None:
         return "bc250-16g"
     vendor = gpu.get("vendor")
     mem = float(gpu.get("memory_gb") or 0.0)
+    
+    # Intel XPU detection (Xe architecture, Intel GPU)
+    if vendor == "intel":
+        # Check for Xe/LiveLabs devices and return intel-xpu profile
+        if gpu.get("backend") == "xpu" or gpu.get("vulkan") is True:
+            if any(token in str(gpu.get("name", "")).lower() for token in ("arc", "xe", "live labs")):
+                return "intel-xpu"
+            # Intel GPU detected with Vulkan driver
+            return "intel-xpu"
+        return None
+    
     if vendor == "nvidia":
         if mem >= 22:
             return "nvidia-24g"
@@ -717,7 +751,10 @@ def device_env_for(profile: str, gpu: dict[str, Any] | None) -> dict[str, str]:
     if vendor_index is None:
         vendor_index = gpu.get("index", 0)
     idx = str(int(vendor_index))
-    if gpu.get("vendor") == "nvidia" or spec.get("backend") == "cuda":
+    # Intel XPU device environment
+    if profile == "intel-xpu":
+        env["XPU_VISIBLE_DEVICES"] = idx or "0"
+    elif gpu.get("vendor") == "nvidia" or spec.get("backend") == "cuda":
         env["CUDA_VISIBLE_DEVICES"] = idx
     elif gpu.get("vendor") == "amd" or spec.get("backend") == "rocm":
         env["HIP_VISIBLE_DEVICES"] = idx
@@ -786,6 +823,7 @@ def resolve_selection(
     backend: str | None = None,  # new parameter for --backend flag
     fixture: dict[str, Any] | None = None,
     amrocm: bool = False,  # --rocm flag: force AMD ROCm profile selection
+    xpu: bool = False,  # --xpu flag: force Intel XPU profile selection
 ) -> dict[str, Any]:
     gpus = detect_gpus(fixture)
     requested_profile = canonical_profile(profile) if profile else None
@@ -851,6 +889,14 @@ def resolve_selection(
         chosen_profile = "cpu-orchestrator"
         if requested_gpu is None:
             chosen = None
+    elif xpu:  # --xpu flag: force Intel XPU profile
+        if not requested_profile:
+            chosen_profile = "intel-xpu"
+        else:
+            # If user specified a conflicting profile with --xpu, prefer --xpu
+            if str(requested_profile) != "intel-xpu":
+                print("Warning: --xpu overrides explicit --profile", file=sys.stderr)
+            chosen_profile = "intel-xpu"
     elif amrocm:  # --rocm flag: auto-select AMD ROCm profile based on VRAM
         if not requested_profile:
             # No explicit profile, determine by GPU memory
@@ -1053,6 +1099,7 @@ def main(argv: list[str] | None = None) -> int:
     resolve.add_argument("--ignore-env", action="store_true")
     resolve.add_argument("--backend")  # new: --backend flag for render_backend
     resolve.add_argument("--rocm", action="store_true", help="Force AMD ROCm profile (amd-rocm-24g or amd-rocm-16g)")
+    resolve.add_argument("--xpu", action="store_true", help="Force Intel XPU profile (PyTorch XPU + sd-cli)")
 
     listing = sub.add_parser("list-profiles")
     listing.add_argument("--json", action="store_true")
@@ -1075,6 +1122,7 @@ def main(argv: list[str] | None = None) -> int:
             use_config=args.use_config,
             backend=getattr(args, "backend", None),  # new: pass --backend flag value
             amrocm=getattr(args, "rocm", False),  # new: --rocm flag to force AMD ROCm profile
+            xpu=getattr(args, "xpu", False),  # new: --xpu flag to force Intel XPU profile
         )
         if args.write_config:
             saved = save_config(selection)

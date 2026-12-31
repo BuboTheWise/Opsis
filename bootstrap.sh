@@ -17,6 +17,7 @@ BACKEND=""
 RENDER_BACKEND=""
 RENDER_BACKEND_SET=0
 ROCM_FLAG=0  # --rocm flag: force AMD ROCm profile auto-detection based on VRAM
+XPU_FLAG=0   # --xpu flag: force Intel XPU profile with PyTorch XPU + sd-cli
 AMROCM=""  # --rocm flag for automatic AMD profile selection
 
 PROFILE_ROCM=""  # Internal ROCm profile (amd-rocm-24g or amd-rocm-16g)
@@ -24,7 +25,7 @@ PROFILE_ROCM=""  # Internal ROCm profile (amd-rocm-24g or amd-rocm-16g)
 usage() {
   cat <<'EOF'
 Opsis one-command setup.
-  ./bootstrap.sh [--profile NAME] [--gpu INDEX] [--list-profiles] [--dry-run] [--skip-models] [--install-dir DIR] [--no-sys-deps] [--help]
+  ./bootstrap.sh [--profile NAME] [--gpu INDEX] [--list-profiles] [--dry-run] [--skip-models] [--install-dir DIR] [--no-sys-deps] [--help] [--xpu]
 
 By default the installer detects GPUs and selects the highest-VRAM supported GPU.
 Override with --profile and/or --gpu, or with OPSIS_PROFILE and OPSIS_GPU.
@@ -41,7 +42,7 @@ Profiles:
   24gb-3090         Alias of nvidia-24g.
   16gb              Alias of nvidia-16g.
   plan-only         Print the install plan and exit without changing the machine.
-  amd-rocm          AMD ROCm GPU with Python 3.12 and PyTorch 2.7 from rocm6.2 index ( gfx1013 support).
+  intel-xpu         Intel Arc/Xe GPUs with Vulkan. PyTorch XPU + sd-cli (stable-diffusion.cpp).
   --rocm            Use AMD ROCm profile automatically (selects amd-rocm-24g if >= 20GB VRAM, else amd-rocm-16g).
 
   --list-profiles   Print profiles, detected GPUs, and the selected profile, then exit.
@@ -89,11 +90,19 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --rocm)
-      AMROCM_SET=1
+      ROCM_FLAG=1
       shift
       ;;
     --rocm=*)
       AMROCM_SET=1
+      shift
+      ;;
+    --xpu)
+      XPU_FLAG=1
+      shift
+      ;;
+    --xpu=*)
+      XPU_FLAG=1
       shift
       ;;
     --list-profiles) LIST_PROFILES=1; shift ;;
@@ -716,6 +725,7 @@ aliases = {
     "amd-rocm-24g": "24gb-3090",
     "amd-rocm-16g": "16gb",
     "bc250-16g": "16gb",
+    "intel-xpu-vllm": "intel-xpu",
 }
 wanted = {profile, aliases.get(profile, profile)}
 for name, spec in pins["models"].items():
@@ -739,7 +749,7 @@ INSTALL_ABS="$(cd "$INSTALL_DIR" && pwd)"
 if "$PY" - "$INSTALL_ABS" <<'PYEOF'
 import json, sys
 from pathlib import Path
-from opsis.hardware import config_path
+from opsis.hardware import config_path, detect_gpus, resolve_selection, is_real_backend, PROFILES
 
 install = Path(sys.argv[1])
 target = config_path()
@@ -750,6 +760,13 @@ try:
         doc = {}
 except (OSError, json.JSONDecodeError):
     doc = {"schema": "opsis-config/1"}
+
+# Handle --xpu flag for Intel XPU profile
+if XPU_FLAG:
+    PROFILE = "intel-xpu"
+
+# Resolve the hardware selection with backend parameter support
+selected = resolve_selection(profile=PROFILE, use_config=True)
 doc["install_dir"] = str(install)
 doc["wangp_dir"] = str(install / "engines" / "Wan2GP")
 target.write_text(json.dumps(doc, indent=2) + chr(10), encoding="utf-8")

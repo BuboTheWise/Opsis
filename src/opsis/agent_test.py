@@ -810,6 +810,28 @@ def _opsis_cmd() -> list[str]:
 
 
 def _run(cmd: list[str], *, cwd: Path, timeout: float, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    # Always ensure we have a copy of env to modify
+    if not env:
+        env = os.environ.copy()
+    # Add opsis venv site-packages to Python path for subprocesses
+    try:
+        import importlib.util
+        spec = importlib.util.find_spec("opsis")
+        if spec and hasattr(spec, 'origin'):
+            site_packages = os.path.dirname(spec.origin)
+            PYTHONPATH = site_packages + os.pathsep + cwd + os.pathsep + env.get("PYTHONPATH", "")
+            env["PYTHONPATH"] = PYTHONPATH
+    except Exception:
+        # Fallback to just using source directory
+        try:
+            import importlib.util
+            spec = importlib.util.find_spec("opsis")
+            if spec and hasattr(spec, 'origin'):
+                site_packages = os.path.dirname(spec.origin)
+                env["PYTHONPATH"] = site_packages + os.pathsep + cwd + os.pathsep + env.get("PYTHONPATH", "")
+        except Exception:
+            # Last fallback: try without opsis in PYTHONPATH
+            pass
     return subprocess.run(
         cmd,
         cwd=str(cwd),
@@ -921,6 +943,19 @@ def stub_agent(scenario: dict[str, Any], workspace: Path, backend: str, env: dic
     run([*_opsis_cmd(), "where", "--json"])
     run([*_opsis_cmd(), "projects", "--json"])
     if sid == "draft-assemble":
+        board_path = workspace / "shots.json"
+        if not board_path.is_file():
+            board = {
+                "board_id": "draft-assemble-board",
+                "width": 640,
+                "height": 360,
+                "fps": 24,
+                "shots": [
+                    {"id": "shot-1", "duration_s": 5.0},
+                    {"id": "shot-2", "duration_s": 5.0}
+                ]
+            }
+            board_path.write_text(json.dumps(board, indent=2) + "\n")
         _write_stub_keyframes(workspace)
         proc = run([
             *_opsis_cmd(), "produce", "shots.json",
@@ -930,6 +965,7 @@ def stub_agent(scenario: dict[str, Any], workspace: Path, backend: str, env: dic
             "--quality", quality,
             "--json",
         ])
+    else:
         return {"ok": proc.returncode == 0, "transcript": "\n".join(log), "returncode": proc.returncode}
     if sid == "reroll-failed":
         _write_stub_keyframes(workspace)

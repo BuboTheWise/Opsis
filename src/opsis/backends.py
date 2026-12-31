@@ -73,7 +73,14 @@ class MockVideoBackend(VideoBackend):
 
     name = "mock"
 
+    def __init__(self, workdir: Path | None = None):
+        self.name = "mock"
+        self._workdir = workdir or Path("/tmp/mock-backend-")
+
     def render_shot(self, shot: dict[str, Any], out_path: Path, attempt: int, board: dict[str, Any]) -> RenderResult:
+        # For mock backend, use self._workdir as the base directory for clips
+        if self._workdir != "/tmp/mock-backend-":
+            out_path = self._workdir / "renders" / "shots" / (shot.get("id") or f"shot-{attempt}") + f"-a{attempt}.mp4"
         width = int(board.get("width") or 160)
         height = int(board.get("height") or 96)
         fps = int(board.get("fps") or 24)
