@@ -14,6 +14,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+# Import load_config from hardware module
+from opsis.hardware import load_config
+
 CONFIG_REL = Path(".config") / "bubo" / "paths.toml"
 SEARCH_MAX_DEPTH = 3
 SEARCH_MAX_DIRS = 400
@@ -386,6 +389,8 @@ def discover_paths(*, create_config: bool = True) -> dict[str, Any]:
         "stale_install": version_report.get("stale_install"),
         "update_command": version_report.get("update_command"),
         "version_ok": version_report.get("ok"),
+        "render_backend": load_config().get("render_backend") if isinstance(load_config(), dict) else None,
+        "engine_dir": wangp_dir or None,
     }
 
     if create_config and not cfg_file.is_file():
