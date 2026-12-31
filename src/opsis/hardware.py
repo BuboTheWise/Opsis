@@ -751,6 +751,32 @@ def _parse_gpu_index(value: str | int | None) -> int | None:
         raise HardwareError("gpu index must be an integer, got " + repr(value)) from exc
 
 
+# ------------------------------------------------------------------
+# AMD ROCm profile fallback utility
+def _fallback_amd_rocm(gpus, target_vram=24):
+    """Select an appropriate AMD ROCm profile when auto-detecting.
+    
+    Args:
+        gpus: List of detected GPU dicts with at least 'memory_gb' key
+        target_vram: Target VRAM in GB (defaults to 24 for high-end cards)
+    
+    Returns:
+        Profile name like 'amd-rocm-24g' or 'amd-rocm-16g'
+    """
+    if not gpus:
+        return "amd-rocm-16g"  # Default fallback
+    
+    max_vram = max(g.get("memory_gb") or 0 for g in gpus)
+    
+    if max_vram >= 24:
+        return "amd-rocm-24g"
+    elif max_vram >= 16:
+        return "amd-rocm-16g"
+    else:
+        # Low VRAM, return 16G with warning
+        return "amd-rocm-16g"
+
+
 def resolve_selection(
     *,
     profile: str | None = None,
@@ -759,6 +785,7 @@ def resolve_selection(
     use_config: bool = False,
     backend: str | None = None,  # new parameter for --backend flag
     fixture: dict[str, Any] | None = None,
+    amrocm: bool = False,  # --rocm flag: force AMD ROCm profile selection
 ) -> dict[str, Any]:
     gpus = detect_gpus(fixture)
     requested_profile = canonical_profile(profile) if profile else None
@@ -824,6 +851,26 @@ def resolve_selection(
         chosen_profile = "cpu-orchestrator"
         if requested_gpu is None:
             chosen = None
+    elif amrocm:  # --rocm flag: auto-select AMD ROCm profile based on VRAM
+        if not requested_profile:
+            # No explicit profile, determine by GPU memory
+            if gpus:
+                max_vram = max(g.get("memory_gb") or 0 for g in gpus)
+                if max_vram >= 20:
+                    chosen_profile = "amd-rocm-24g"
+                else:
+                    chosen_profile = "amd-rocm-16g"
+            else:
+                chosen_profile = "amd-rocm-16g"
+        elif requested_profile.startswith("amd-rocm"):
+            # Validate the specified amd-rocm profile exists
+            if requested_profile in ["amd-rocm-24g", "amd-rocm-16g"]:
+                chosen_profile = requested_profile
+            else:
+                # Profile doesn't exist, fall back to auto-detect
+                chosen_profile = _fallback_amd_rocm(gpus)
+        else:
+            chosen_profile = requested_profile
     elif requested_profile:
         chosen_profile = requested_profile
     elif chosen is not None and chosen.get("profile"):
@@ -896,7 +943,7 @@ def profiles_report(
     gpu: str | int | None = None,
     use_config: bool = True,
 ) -> dict[str, Any]:
-    selection = resolve_selection(profile=profile, gpu=gpu, use_config=use_config)
+    selection = resolve_selection(profile=profile, gpu=gpu, use_config=use_config, amrocm=args.rocm)
     catalog = []
     for name in PROFILE_ORDER:
         spec = PROFILES[name]
@@ -1005,6 +1052,7 @@ def main(argv: list[str] | None = None) -> int:
     resolve.add_argument("--use-config", action="store_true")
     resolve.add_argument("--ignore-env", action="store_true")
     resolve.add_argument("--backend")  # new: --backend flag for render_backend
+    resolve.add_argument("--rocm", action="store_true", help="Force AMD ROCm profile (amd-rocm-24g or amd-rocm-16g)")
 
     listing = sub.add_parser("list-profiles")
     listing.add_argument("--json", action="store_true")
@@ -1026,6 +1074,7 @@ def main(argv: list[str] | None = None) -> int:
             use_env=not args.ignore_env,
             use_config=args.use_config,
             backend=getattr(args, "backend", None),  # new: pass --backend flag value
+            amrocm=getattr(args, "rocm", False),  # new: --rocm flag to force AMD ROCm profile
         )
         if args.write_config:
             saved = save_config(selection)

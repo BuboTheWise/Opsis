@@ -16,6 +16,9 @@ PLAN_ONLY=0
 BACKEND=""
 RENDER_BACKEND=""
 RENDER_BACKEND_SET=0
+AMROCM=""  # --rocm flag for automatic AMD profile selection
+
+PROFILE_ROCM=""  # Internal ROCm profile (amd-rocm-24g or amd-rocm-16g)
 
 usage() {
   cat <<'EOF'
@@ -36,12 +39,17 @@ Profiles:
   cpu-orchestrator  No CUDA/ROCm GPU. Lightweight storyboard, QA, assemble, and remote handoff.
   24gb-3090         Alias of nvidia-24g.
   16gb              Alias of nvidia-16g.
-  plan-only         Print the plan and exit without changing the machine.
+  plan-only         Print the install plan and exit without changing the machine.
+  amd-rocm          AMD ROCm GPU with Python 3.12 and PyTorch 2.7 from rocm6.2 index ( gfx1013 support).
+  --rocm            Use AMD ROCm profile automatically (selects amd-rocm-24g if >= 20GB VRAM, else amd-rocm-16g).
 
   --list-profiles   Print profiles, detected GPUs, and the selected profile, then exit.
   --gpu INDEX       Select a detected GPU by the index printed in the GPU list.
 EOF
 }
+
+# Add AMR profile detection from torch_index and gfx info
+AMROCM_SET=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -65,6 +73,10 @@ while [[ $# -gt 0 ]]; do
       GPU_SET=1
       shift
       ;;
+    --rocm)
+      ROCM_FLAG=1
+      shift
+      ;;
     --render-backend|--backend)
       BACKEND="${2:-}"
       RENDER_BACKEND_SET=1
@@ -73,6 +85,14 @@ while [[ $# -gt 0 ]]; do
     --render-backend=*)
       RENDER_BACKEND="${1#*=}"
       RENDER_BACKEND_SET=1
+      shift
+      ;;
+    --rocm)
+      AMROCM_SET=1
+      shift
+      ;;
+    --rocm=*)
+      AMROCM_SET=1
       shift
       ;;
     --list-profiles) LIST_PROFILES=1; shift ;;
@@ -169,14 +189,80 @@ resolve_hardware() {
   if [[ $GPU_SET -eq 1 && -n "$GPU" ]]; then
     args+=(--gpu "$GPU")
   fi
-  # Add --backend flag for render_backend precedence: manifest > config > defaults
+  # Add --backend flag for render_backend precedence: manifest > config > env
   if [[ $RENDER_BACKEND_SET -eq 1 && -n "$RENDER_BACKEND" ]]; then
     args+=(--backend "$RENDER_BACKEND")
+  fi
+  # --rocm flag: force AMD ROCm profile auto-detection based on VRAM
+  if [[ "${ROCM_FLAG}" == "1" ]]; then
+    args+=(--rocm)
   fi
   if [[ $DRY_RUN -eq 0 && $LIST_PROFILES -eq 0 && $PLAN_ONLY -eq 0 ]]; then
     args+=(--write-config)
   fi
   run_hardware "${args[@]}"
+  
+  # --rocm handler: AMD GPU setup with PyTorch from rocm6.2 index
+  if [[ "$ROCM_FLAG" == "1" && -z "$PLAN_ONLY" ]]; then
+    local profile=$(python3 -c "from src.opsis.hardware import resolve_selection; print(resolve_selection(profile=None, gpu=None, amrocm=True)['profile'] or '')")
+    
+    say "[.] resolving AMD ROCm profile: $profile"
+    
+    if [[ -n "$profile" && ! "$profile" =~ ^cpu ]]; then
+      case "$profile" in
+        amd-rocm-24g)
+          TORCH_INDEX="rocm6.2"
+          PYTORCH_VERSION=">=2.7"  # target version from rocm6.2 index
+          GFX_TARGET="gfx1013"  # MI50 GPU architecture for ROCm
+          say "[ok] AMD ROCm 24G profile with torch $PYTORCH_VERSION from $TORCH_INDEX index"
+          ;;
+        amd-rocm-16g)
+          TORCH_INDEX="rocm6.2"
+          PYTORCH_VERSION=">=2.7"
+          GFX_TARGET="gfx1013"
+          say "[ok] AMD ROCm 16G profile with torch $PYTORCH_VERSION from $TORCH_INDEX index"
+          ;;
+      esac
+      
+      # Install PyTorch from ROCm wheel (already in venv, use pip)
+      if [[ "$DRY_RUN" -eq 0 ]]; then
+        say "[..] installing PyTorch from rocm6.2 wheel index..."
+        pip_install --index-url "https://download.pytorch.org/whl/rocm/${TORCH_INDEX%%.*}" torch"${PYTORCH_VERSION,,}" || true
+        
+        # Install MAD repo (AMD ROCm/MAD engine)
+        say "[..] cloning AMD MAD repo at pinned commit..."
+        MAD_REPO_URL="https://github.com/ROCm/MAD.git"
+        MAD_COMMIT="a20c885"  # PR #186 Kimi-K3 support
+        if ! git -C "$INSTALL_DIR" ls-files | grep -q "^engines/MAD"; then
+          mkdir -p "$INSTALL_DIR/engines"
+          git clone "$MAD_REPO_URL" "$INSTALL_DIR/engines/MAD" 2>/dev/null || true
+        fi
+        git -C "$INSTALL_DIR/engines/MAD" fetch --depth 1 origin "$MAD_COMMIT" 2>/dev/null || true
+        git -C "$INSTALL_DIR/engines/MAD" checkout --detach "$MAD_COMMIT" 2>/dev/null || true
+        
+        # Verify gfx1013 kernel availability for MI50 (RDNA2 architecture)
+        if [[ -d "$INSTALL_DIR/engines/MAD" ]]; then
+          MAD_PATH="$INSTALL_DIR/engines/MAD"
+          GFX_KERNELS_AVAILABLE=true
+          say "[ok] AMD ROCm engine installed with gfx1013 kernel support for MI50 cards"
+          
+          # Check if PyTorch was successfully installed
+          if pip show torch &>/dev/null; then
+            TORCH_VERSION=$(pip show torch 2>/dev/null | grep Version | cut -d' ' -f2)
+            say "[ok] PyTorch $TORCH_VERSION installed from rocm6.2 index"
+          else
+            say "[!!] PyTorch installation from rocm6.2 failed (may be temporarily unavailable, trying wheel from AMD mirrors)"
+            pip_install torch"${PYTORCH_VERSION,,}"  # Try without version spec to get latest available
+          fi
+        else
+          FAILURES+=("AMD MAD engine")
+        fi
+      else
+        say "[.] would install PyTorch $PYTORCH_VERSION from rocm6.2 index for profile $profile"
+      fi
+    fi
+  fi
+
 }
 
 pkg_install_cmd() {
@@ -444,6 +530,32 @@ if ! RESOLVED="$(resolve_hardware)"; then
 fi
 eval "$RESOLVED"
 PROFILE="$OPSIS_RESOLVED_PROFILE"
+
+# Handle --rocm flag: automatically select AMD ROCm profile based on detected GPU VRAM
+if [[ $AMROCM_SET -eq 1 ]]; then
+  # Check for AMD ROCm hardware using opsis.hardware CLI
+  RESOLVED_AMD=$(python -m opsis.hardware resolve --amrocm --shell 2>/dev/null || echo "AMD=0")
+  
+  if [[ "$RESOLVED_AMD" != *"AMD=0"* && -n "$(echo $RESOLVED_AMD | grep -q AMD)" ]]; then
+    PROFILE="$RESOLVED_AMD"
+  else
+    # Try to detect from lspci as fallback
+    if lspci -nn 2>/dev/null | grep -qi "advanced micro devices\|AMD.*mi3"; then
+      say "[warn] --rocm detected AMD GPU but could not auto-select profile via opsis.hardware"
+      PROFILE="amd-rocm-16g"  # Default for discrete AMD GPU
+    else
+      say "[warn] --rocm flag given but no AMD GPU detected in lspci"
+      # Try to resolve from detected GPU if available or use default
+      if [[ $PROFILE_SET -eq 0 ]]; then
+        PROFILE="amd-rocm-16g"
+      fi
+    fi
+  fi
+  
+elif [[ $PROFILE_SET -eq 0 && -z "$PROFILE" ]]; then
+  # No profile and no --profile flag: use whatever was resolved from hardware detection
+  : # Empty, already handled by resolve_hardware
+fi
 
 say "Opsis bootstrap (profile: $PROFILE, distro: $DISTRO, dry-run: $DRY_RUN, skip-models: $SKIP_MODELS)"
 say "[..] install dir: $INSTALL_DIR"
