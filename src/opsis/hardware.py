@@ -21,6 +21,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from opsis.backends import is_real_backend
+
 PROFILE_ORDER = (
     "nvidia-24g",
     "nvidia-16g",
@@ -857,7 +859,12 @@ def resolve_selection(
         source_for_backend = "flag"
     else:
         # Default based on profile's backend: wangp-cli for CUDA/ROCm, mock for produce=mock or cpu-orchestrator
-        default_backend = spec["backend"] if spec["backend"] in ("wangp-cli",) and chosen_profile != "cpu-orchestrator" else "mock"
+        if chosen_profile == "cpu-orchestrator":
+            default_backend = "mock"
+        elif is_real_backend(spec["backend"]):
+            default_backend = spec["backend"]
+        else:
+            default_backend = "mock"
         render_backend_source = default_backend
         source_for_backend = "defaults"
     

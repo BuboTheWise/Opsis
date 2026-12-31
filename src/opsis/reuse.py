@@ -11,6 +11,8 @@ from typing import Any
 from opsis.contact_sheet import clip_files, recorded_clip, relative_location, resolve_location
 from opsis.provenance import sha256_file
 
+from opsis.backends import is_real_backend
+
 AUDIO_SUFFIXES = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".opus", ".wma"}
 
 
@@ -242,7 +244,7 @@ def _request_expectations(
 
     scene = scene_for_shot(board, str(shot["id"]))
     duration_s = float(scene["duration_s"]) if scene and scene.get("chained") else float(shot["duration_s"])
-    if backend_name == "wangp-cli":
+    if is_real_backend(backend_name):
         from opsis.backends import wangp_qa_expectations
 
         expected = wangp_qa_expectations(shot, board, quality_name if isinstance(quality_name, str) else None)

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from opsis.schema import SchemaError, validate_storyboard
+from opsis.backends import is_real_backend
 
 WARN_SCENE_S = 16.0
 I2V_OVERLAP_FRAMES = 1
@@ -249,7 +250,7 @@ def plan_scene_segments(
     ~15 s scene can exceed one window, including at draft.
     """
     shots = list(scene["shots"])
-    if backend != "wangp-cli" or not scene.get("chained"):
+    if not is_real_backend(backend) or not scene.get("chained"):
         segments = []
         for i, shot in enumerate(shots, start=1):
             segments.append({

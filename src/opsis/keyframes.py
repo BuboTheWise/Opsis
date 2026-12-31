@@ -1,4 +1,4 @@
-"""Generate one scene keyframe per shot with WanGP's native image models."""
+"""Generate one scene keyframe per shot with WanGP's native video image models."""
 
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ from opsis import backends
 from opsis.contact_sheet import auto_contact_sheet, read_manifest, relative_location
 from opsis.hardware import apply_device_env, resolve_selection
 from opsis.progress import batch_progress
+
+from opsis.backends import is_real_backend
 from opsis.provenance import build_manifest, redact_text, sha256_file, write_manifest
 from opsis.schema import load_json, validate_storyboard
 from opsis.vram import unload_ollama_models, vram_handoff
@@ -921,8 +923,10 @@ def generate_keyframes(
     name = backend_name or "wangp-cli"
     if name == "auto":
         name = "wangp-cli"
-    if name not in {"mock", "wangp-cli"}:
-        raise ValueError("keyframes backend must be mock or wangp-cli")
+    if name != "auto":
+        if not is_real_backend(name) and name != "mock":
+            raise ValueError(f"keyframes backend {name!r} must be mock, a real backend (wangp-cli, wangp-mcp, comfyui), or auto")
+
     out = Path(out_dir) if out_dir is not None else storyboard_dir / "keyframes"
     out.mkdir(parents=True, exist_ok=True)
     previous = read_manifest(out / "manifest.json")

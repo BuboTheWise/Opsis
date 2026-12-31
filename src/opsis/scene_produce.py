@@ -360,7 +360,7 @@ def render_chained_scene(
         if on_segment is not None:
             on_segment(scene_id, completed, len(segments_plan))
 
-    overlap = I2V_OVERLAP_FRAMES if backend_name == "wangp-cli" else 0
+    overlap = I2V_OVERLAP_FRAMES if is_real_backend(backend_name) else 0
     join_attempt = 1
     joined = _joined_clip(shots_dir, scene_id, join_attempt)
     while joined.exists():

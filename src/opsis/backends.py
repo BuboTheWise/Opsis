@@ -123,6 +123,18 @@ class MockVideoBackend(VideoBackend):
         return RenderResult(True, out_path, self.name, mode)
 
 
+
+
+def is_real_backend(name_or_engine: str) -> bool:
+    """Determine whether a backend is a real render backend or a mock.
+    
+    Real backends (wangp-cli, wangp-mcp, comfyui) require GPU compute and go through
+    the full QA/retry/checkpoint/resume/detached-job workflow. Mock is for testing
+    and dry orchestration without a GPU.
+    """
+    key = str(name_or_engine).lower().strip() if name_or_engine else "mock"
+    return key not in {"mock", "mock-backend"}
+
 QUALITY_PRESETS: dict[str, dict[str, Any]] = {
     # resolution None means the storyboard resolution.
     # draft uses the compact 5B hybrid unless a shot names another draft_model.

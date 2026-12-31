@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from opsis.backends import is_real_backend
+
 import argparse
 import json
 import re
@@ -194,7 +196,7 @@ def _qa_stats_expectations(
 ) -> dict[str, Any]:
     backend = str((manifest or {}).get("backend") or "")
     quality = (manifest or {}).get("quality")
-    if backend == "wangp-cli":
+    if is_real_backend(backend):
         from opsis.backends import wangp_qa_expectations
 
         return wangp_qa_expectations(shot, board, quality if isinstance(quality, str) else None)
@@ -320,8 +322,8 @@ def _resolve_produce_inputs(args: argparse.Namespace) -> tuple[Path, str, int, P
             from opsis.hardware import load_config, config_path
             saved = load_config() or {}
             rendered = saved.get("render_backend")
-            if rendered and rendered in {"mock", "wangp-cli", "wangp-mcp", "comfyui"}:
-                return rendered
+            if not is_real_backend(rendered):
+                return rendered  # allow mock or unknown backends
             # auto -> wangp-cli (default for GPU profiles)
             return "wangp-cli"
         # Explicit --backend <name> always wins
@@ -1018,9 +1020,8 @@ def cmd_keyframes(args: argparse.Namespace) -> int:
                 from opsis.hardware import load_config
                 saved = load_config() or {}
                 rendered = saved.get("render_backend")
-                if rendered and rendered in {"mock", "wangp-cli", "wangp-mcp", "comfyui"}:
-                    return rendered
-                # auto -> wangp-cli (default for GPU profiles)
+                if not is_real_backend(rendered):
+                    return rendered  # allow mock or unknown backends
                 return "wangp-cli"
             # Explicit --backend <name> always wins
             if raw is not None:
@@ -1673,8 +1674,8 @@ def cmd_tui(args: argparse.Namespace) -> int:
             from opsis.hardware import load_config
             saved = load_config() or {}
             rendered = saved.get("render_backend")
-            if rendered and rendered in {"mock", "wangp-cli", "wangp-mcp", "comfyui"}:
-                return rendered
+            if not is_real_backend(rendered):
+                return rendered  # allow mock or unknown backends
             # auto -> wangp-cli (default for GPU profiles)
             return "wangp-cli"
         # Explicit --backend <name> always wins
