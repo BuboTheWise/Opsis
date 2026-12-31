@@ -34,3 +34,16 @@ def test_bootstrap_plan_only() -> None:
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "plan-only" in proc.stdout
+
+
+def test_bootstrap_rocm() -> None:
+    """Test bootstrap.sh --rocm flag for AMD ROCm profile."""
+    proc = subprocess.run(
+        ["bash", str(ROOT / "bootstrap.sh"), "--rocm", "--profile", "test"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,  # Allow model prefetch time
+    )
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)
+    assert "ROCM" in proc.stdout or "rocm" in proc.stdout.lower()
