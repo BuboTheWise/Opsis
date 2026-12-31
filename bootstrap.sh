@@ -16,6 +16,7 @@ PLAN_ONLY=0
 BACKEND=""
 RENDER_BACKEND=""
 RENDER_BACKEND_SET=0
+ROCM_FLAG=0  # --rocm flag: force AMD ROCm profile auto-detection based on VRAM
 AMROCM=""  # --rocm flag for automatic AMD profile selection
 
 PROFILE_ROCM=""  # Internal ROCm profile (amd-rocm-24g or amd-rocm-16g)
