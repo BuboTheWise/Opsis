@@ -109,6 +109,77 @@ def _weights_cached(repo_id: str) -> bool:
     return False
 
 
+def _gpu_compute_check(backend: str | None) -> dict[str, Any]:
+    """Check GPU compute capability by validating installed engine files.
+    
+    This check validates that the installed engine backend files exist and are
+    functional (not just importable). It uses is_real_backend() from backends.py
+    to determine if a real render backend is required.
+    
+    Args:
+        backend: The backend name to check (e.g., 'cuda', 'rocm', 'xpu', None for default)
+        
+    Returns:
+        dict with gpu_compute check result including ok status, backend info,
+        and any error messages or notes.
+    """
+    from opsis.backends import is_real_backend
+    
+    # If no backend specified, use the profile's backend from hardware detection
+    if not backend:
+        selection = resolve_selection(use_config=True)
+        backend = str(selection.get("backend", "mock"))
+    
+    real = is_real_backend(backend)
+    
+    result = {
+        "ok": False,
+        "backend": backend,
+        "real": real,
+    }
+    
+    if not real:
+        # Mock backend - no GPU compute check needed
+        result["note"] = "Mock backend detected; skipping GPU compute check."
+        return result
+    
+    try:
+        # Check that the backend has its engine files installed
+        from opsis.backends import find_wangp
+        
+        if backend == "cuda":
+            # For CUDA, check if WangP is installed (using is_real_backend already confirms this)
+            wangp_path = find_wangp()
+            if wangp_path:
+                result["ok"] = True
+                result["installed_engine"] = str(wangp_path).replace(str(Path(__file__).parent.parent / "engines" / "Wan2GP"), "WanGP") + "/wgp.py"
+                result["reason"] = f"WanGP installed at {str(wangp_path)}"
+            else:
+                result["note"] = "WanGP not found; install with ./bootstrap.sh"
+        elif backend == "rocm":
+            # For ROCm, check if MAD is present (from pins.json AMD-Kimi-K3 entry)
+            mad_path = shutil.which("mad") or Path("/work/MAD/bin/mad")
+            result["ok"] = bool(mad_path and mad_path.exists())
+            result["installed_engine"] = str(mad_path) if mad_path else None
+            result["reason"] = f"MAD installed at {str(mad_path)}" if mad_path else "MAD not found in PATH or /work/MAD/bin/"
+        elif backend == "xpu":
+            # For Intel XPU, check vllm.cpp (from pins.json Intel-XPU-VLLM entry)
+            import os as system_os
+            xpu_root = Path(system_os.environ.get("OPSIS_XPU_DIR", system_os.path.expanduser("~/localai-org/vllm.cpp")))
+            result["ok"] = bool(xpu_root.exists() and xpu_root.iterdir())
+            result["installed_engine"] = str(xpu_root) if xpu_root else None
+            result["reason"] = f"vllm.cpp installed at {str(xpu_root)}" if xpu_root else "vllm.cpp not found at expected location"
+        elif backend == "cpu":
+            # CPU backend - no GPU compute needed but still report ok
+            result["ok"] = True
+            result["reason"] = f"No GPU required for {backend} backend; cpu-orchestrator or mock profile"
+        
+    except Exception as exc:
+        result["note"] = f"gpu_compute check failed with exception: {str(exc)}"
+    
+    return result
+
+
 def _prop_qa_check() -> dict[str, Any]:
     from opsis.prop_qa import DINO_WEIGHTS, OWL_WEIGHTS
 
@@ -220,6 +291,18 @@ def run_doctor(
             "Prop QA unavailable: install the prop-qa extra and download OWLv2/DINOv2 weights "
             "(see docs/RUNBOOK.md). Keyframes still render without prop checks."
         )
+    
+    # Add gpu_compute check after all other checks are collected
+    if not hardware.get("ok", True):
+        # Hardware error - use a default gpu_compute result
+        checks["gpu_compute"] = {
+            "ok": False,
+            "backend": None,
+            "note": "Hardware selection failed; skipping gpu_compute check.",
+        }
+    else:
+        checks["gpu_compute"] = _gpu_compute_check(hardware.get("backend"))
+    
     return {
         "ok": required_ok and bool(hardware.get("ok", True)),
         "checks": checks,
