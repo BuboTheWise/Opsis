@@ -10,7 +10,7 @@ from typing import Any
 from opsis.schema import JOB_SCHEMA, STORYBOARD_SCHEMA, validate_job, validate_storyboard
 from opsis.ui_state import make_item, make_state, validate_state
 
-VALID_BACKENDS = {"mock", "wangp-cli", "wangp-mcp", "comfyui"}
+VALID_BACKENDS = {"mock", "wangp-cli", "wangp-mcp", "comfyui", "rocm", "xpu", "cuda"}
 VALID_QUALITY = {"draft", "fast", "final"}
 STEP_DEFS = (
     (1, "storyboard", "Plan"),

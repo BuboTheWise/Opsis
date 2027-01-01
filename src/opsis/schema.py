@@ -14,7 +14,7 @@ PROP_ID_RE = r"^[a-z0-9][a-z0-9-]*$"
 PROP_TIERS = {"hero", "supporting", "background"}
 
 ALLOWED_MODES = {"t2v", "i2v", "s2v"}
-ALLOWED_BACKENDS = {"mock", "wangp-cli", "wangp-mcp", "comfyui"}
+ALLOWED_BACKENDS = {"mock", "wangp-cli", "wangp-mcp", "comfyui", "rocm", "xpu", "cuda"}
 ALLOWED_PROFILES = {
     "24gb-3090",
     "16gb",
@@ -25,6 +25,7 @@ ALLOWED_PROFILES = {
     "amd-rocm-24g",
     "amd-rocm-16g",
     "bc250-16g",
+    "intel-xpu",
     "cpu-orchestrator",
 }
 
