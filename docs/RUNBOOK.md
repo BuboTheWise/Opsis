@@ -35,7 +35,7 @@ For long SSH sessions, start `tmux` first so a disconnected terminal does not st
 Check that every `prop_images` path exists relative to the directory that contains `shots.json`, and that lip-sync shots have audio. Continuity does not inject a default knife reference path: list the prop files on the shot, or set `knife_reference` to a storyboard-relative path. `opsis lint` fails if a knife shot is missing those files; keyframe render uses the listed `prop_images` as written. Relative prop paths resolve from the storyboard directory even when the TUI, a detached worker, or `opsis keyframes` is started from another folder or writes to a separate `--out-dir`. Optionally try three shots first:
 
 ```fish
-opsis keyframes shots.json --backend wangp-cli --test 3
+opsis keyframes shots.json --backend auto --test 3
 ```
 
 A storyboard can opt into a named persona direction:
@@ -51,7 +51,7 @@ Opsis appends the baseline, the guardrails, and one beat to the keyframe prompt 
 Generate all missing keyframes:
 
 ```fish
-opsis keyframes shots.json --backend wangp-cli
+opsis keyframes shots.json --backend auto
 ```
 
 Output: `keyframes/shot-NNN.png`, `keyframes/manifest.json`, and the shot-numbered `keyframes/contact-sheet.jpg`. Existing valid keyframes are skipped, so rerunning the same command continues an interrupted keyframe run. Editing a prompt does **not** regenerate an existing still.
@@ -67,7 +67,7 @@ Open the contact sheet, then open individual full-size images wherever a detail 
 To fix selected stills, edit only those shots in `shots.json` and run:
 
 ```fish
-python3 -m json.tool shots.json > /dev/null; and opsis keyframes shots.json --backend wangp-cli --shots 017,041 --overwrite
+python3 -m json.tool shots.json > /dev/null; and opsis keyframes shots.json --backend auto --shots 017,041 --overwrite
 ```
 
 `017` and `shot-017` select the same shot. Always combine `--overwrite` with `--shots` for a surgical fix: `--overwrite` alone regenerates every keyframe. `--shots` without `--overwrite` keeps existing valid images. To get a different variation without changing the description, also change that shot's integer `seed`.
@@ -82,7 +82,7 @@ Storyboard shots are about 7 seconds and each starts from its own keyframe. To k
 2. Dry-run the merge: `opsis scene merge shots.json --shots 012,013 --dry-run`
 3. Write the merge: `opsis scene merge shots.json --shots 012,013`
 4. Confirm: `opsis scene list shots.json`
-5. Pilot the first chained scene at draft: `opsis produce shots.json --backend wangp-cli --quality draft --pilot --out-dir renders-scene-pilot --no-audio`
+5. Pilot the first chained scene at draft: `opsis produce shots.json --backend auto --quality draft --pilot --out-dir renders-scene-pilot --no-audio`
 6. Read the printed QA, wall time, and projected full-run time. Continue only after that pilot looks right. `--yes` continues without the prompt.
 7. Inspect `renders-scene-pilot/shots/shot-012-a1.mp4` and the seam/drift warnings in `manifest.json`.
 
@@ -94,7 +94,7 @@ A chained scene is one joined clip covering the combined slot (`end_s` of the la
 
 Generate keyframes before produce. `opsis produce` stops when an i2v shot has no start still and prints the `opsis keyframes` command to run. `--allow-t2v-fallback` renders those shots as text-to-video anyway.
 
-Always pass `--quality` and `--backend wangp-cli`. **Omitting `--quality` selects `final`. Omitting `--backend` on a plain storyboard selects the mock backend**, which is only for testing.
+Always pass `--quality` and `--backend auto`. **Omitting `--quality` selects `final`. Omitting `--backend` on a plain storyboard selects the mock backend**, which is only for testing.
 
 Observed on a 24 GB RTX 3090 with Wan 2.2 14B image-to-video:
 
@@ -115,19 +115,19 @@ The per-attempt timeout defaults to **3600 seconds** for `draft` and `fast`, and
 Draft cut:
 
 ```fish
-opsis produce shots.json --backend wangp-cli --audio track.mp3 --quality draft --out-dir renders-draft --resume
+opsis produce shots.json --backend auto --audio track.mp3 --quality draft --out-dir renders-draft --resume
 ```
 
 Full-length fast cut:
 
 ```fish
-opsis produce shots.json --backend wangp-cli --audio track.mp3 --quality fast --out-dir renders-fast --resume
+opsis produce shots.json --backend auto --audio track.mp3 --quality fast --out-dir renders-fast --resume
 ```
 
 Selected hero shots at final quality:
 
 ```fish
-env OPSIS_SHOT_TIMEOUT_S=14400 opsis produce shots.json --backend wangp-cli --audio track.mp3 --quality final --shots 010,032 --out-dir renders-final-hero --resume
+env OPSIS_SHOT_TIMEOUT_S=14400 opsis produce shots.json --backend auto --audio track.mp3 --quality final --shots 010,032 --out-dir renders-final-hero --resume
 ```
 
 Use a separate output directory for each quality preset. `--resume` is safe on a new directory. To preview timing before committing to a full batch, render one shot with `--test 1` into its own preview directory; a preview directory remembers its selected shots, so use a different directory for the full run.
@@ -145,7 +145,7 @@ WanGP prints per-step denoising progress for the current shot. Opsis writes batc
 Each line names the shot and, when the shot finishes, its status, elapsed time, and an estimated time left. The estimate starts after the first newly rendered shot finishes and uses the average duration of shots rendered in this run; reused shots do not affect it. With `--json`, stdout remains a single JSON result. To save both streams:
 
 ```fish
-opsis produce shots.json --backend wangp-cli --audio track.mp3 --quality draft --out-dir renders-draft --resume 2>&1 | tee render-draft.log
+opsis produce shots.json --backend auto --audio track.mp3 --quality draft --out-dir renders-draft --resume 2>&1 | tee render-draft.log
 ```
 
 ## Step 3 — Review and surgically re-roll
@@ -163,7 +163,7 @@ Open `renders-draft/manifest.json` and check `status`, `shipped`, `attempts`, `s
 If only the motion is wrong, edit that shot's `motion_prompt` or `seed`. If the composition, face, or prop is wrong, fix `keyframe_prompt` and regenerate the keyframe first:
 
 ```fish
-opsis keyframes shots.json --backend wangp-cli --shots 017,041 --overwrite; and opsis contact-sheet keyframes
+opsis keyframes shots.json --backend auto --shots 017,041 --overwrite; and opsis contact-sheet keyframes
 ```
 
 Review the new stills, then re-render only those video shots:
@@ -202,7 +202,7 @@ ls -la renders-draft renders-draft/shots
 4. To continue the same preset, resume:
 
 ```fish
-opsis produce shots.json --backend wangp-cli --audio track.mp3 --quality draft --out-dir renders-draft --resume
+opsis produce shots.json --backend auto --audio track.mp3 --quality draft --out-dir renders-draft --resume
 ```
 
 `--resume` reuses passing clips and renders missing, interrupted, or failed shots. It remembers the previous backend, quality, and audio from the manifest. Passing them explicitly is still safe and protects against a run canceled before its first checkpoint. If the run was canceled before any manifest was written, repeat the original command in full.
