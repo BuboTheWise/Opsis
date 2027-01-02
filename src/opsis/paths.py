@@ -344,14 +344,36 @@ def discover_paths(*, create_config: bool = True) -> dict[str, Any]:
         skills_dir = str((opsis_home / "skills").resolve())
     venv_bin = str(Path(sys.executable).resolve())
 
+    from opsis.hardware import load_config
+
+    hw = load_config() or {}
+    render_backend = hw.get("render_backend") if isinstance(hw.get("render_backend"), str) and hw.get("render_backend") else "wangp-cli"
+    if render_backend in {"wangp-cli", "wangp-mcp"}:
+        engine_key = "wangp_dir"
+        engine_dir = hw.get("wangp_dir") or (str(wangp_dir) if wangp_dir else None)
+    elif render_backend == "comfyui":
+        engine_key = "comfy_dir"
+        engine_dir = hw.get("comfy_dir") if isinstance(hw.get("comfy_dir"), str) else None
+    elif render_backend == "sdcpp":
+        engine_key = "sdcpp_dir"
+        engine_dir = hw.get("sdcpp_dir") if isinstance(hw.get("sdcpp_dir"), str) else None
+    else:
+        engine_key = "wangp_dir"
+        engine_dir = hw.get("wangp_dir") or (str(wangp_dir) if wangp_dir else None)
+    engine_path = Path(str(engine_dir)).expanduser() if engine_dir else None
+    engine_missing = engine_path is None or not engine_path.is_dir()
+
     missing: list[str] = []
     next_actions: list[str] = []
     if opsis_home is None:
         missing.append("opsis_home")
         next_actions.append("Set OPSIS_HOME to the Opsis checkout, or install Opsis so opsis where can find bootstrap.sh.")
-    if wangp_dir is None:
-        missing.append("wangp_dir")
-        next_actions.append("WanGP was not found. Run ./bootstrap.sh from the Opsis checkout, or set OPSIS_WANGP_DIR.")
+    if engine_missing:
+        missing.append(engine_key)
+        if engine_key == "wangp_dir":
+            next_actions.append("WanGP was not found. Run ./bootstrap.sh from the Opsis checkout, or set OPSIS_WANGP_DIR.")
+        else:
+            next_actions.append(f"The {render_backend} engine directory is missing. Run ./bootstrap.sh from the Opsis checkout.")
     if melos_home is None:
         next_actions.append("Melos was not found. Set MELOS_HOME or install Melos if a song-to-video job needs it.")
 
@@ -371,6 +393,8 @@ def discover_paths(*, create_config: bool = True) -> dict[str, Any]:
         "venv_bin": venv_bin,
         "skills_dir": skills_dir,
         "wangp_dir": str(wangp_dir) if wangp_dir else None,
+        "render_backend": render_backend,
+        "engine_dir": str(engine_path.resolve()) if engine_path is not None and engine_path.is_dir() else (str(engine_dir) if engine_dir else None),
         "melos_home": str(melos_home) if melos_home else None,
         "pithos_music_home": str(pithos_home) if pithos_home else None,
         "project_roots": project_roots,
@@ -548,6 +572,8 @@ def format_where(payload: dict[str, Any]) -> str:
         ("venv_bin", payload.get("venv_bin")),
         ("skills_dir", payload.get("skills_dir")),
         ("wangp_dir", payload.get("wangp_dir")),
+        ("render_backend", payload.get("render_backend")),
+        ("engine_dir", payload.get("engine_dir")),
         ("melos_home", payload.get("melos_home")),
         ("pithos_music_home", payload.get("pithos_music_home")),
         ("config_file", payload.get("config_file")),
