@@ -25,6 +25,19 @@ def test_bootstrap_dry_run() -> None:
     assert "Wan2GP" in proc.stdout
 
 
+def test_bootstrap_runs_gpu_smoke_after_wangp() -> None:
+    text = (ROOT / "bootstrap.sh").read_text(encoding="utf-8")
+    wangp = text.find("WanGP requirements installed")
+    smoke = text.find("python -m opsis.gpu_smoke")
+    if smoke < 0:
+        smoke = text.find("-m opsis.gpu_smoke")
+    failures = text.find('FAILURES+=("GPU smoke test")')
+    assert wangp != -1
+    assert smoke != -1
+    assert failures != -1
+    assert wangp < smoke
+
+
 def test_bootstrap_plan_only() -> None:
     proc = subprocess.run(
         ["bash", str(ROOT / "bootstrap.sh"), "--profile", "plan-only"],

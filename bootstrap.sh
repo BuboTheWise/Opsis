@@ -553,6 +553,22 @@ else
   say "[ok] skipped WanGP for profile $PROFILE"
 fi
 
+if [[ "${OPSIS_RESOLVED_INSTALL_TORCH}" == "1" ]]; then
+  SMOKE_KIND="cuda"
+  if [[ "${OPSIS_RESOLVED_BACKEND}" == "rocm" ]]; then
+    SMOKE_KIND="rocm"
+  elif [[ "${OPSIS_RESOLVED_BACKEND}" == "xpu" ]]; then
+    SMOKE_KIND="xpu"
+  fi
+  say "[..] GPU smoke test ($SMOKE_KIND)"
+  if ! "$PY" -m opsis.gpu_smoke "$SMOKE_KIND"; then
+    say "[!!] GPU smoke test failed"
+    FAILURES+=("GPU smoke test")
+  else
+    say "[ok] GPU smoke test passed"
+  fi
+fi
+
 if [[ $SKIP_MODELS -eq 0 && "${OPSIS_RESOLVED_PREFETCH}" == "1" ]]; then
   find_hf_cli() {
     local cand
