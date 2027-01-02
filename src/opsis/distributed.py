@@ -398,6 +398,10 @@ def init_queue(
                 audio = job_path.parent / audio
         backend = backend or job.get("backend")
         max_attempts = int(job.get("max_attempts", max_attempts))
+    if backend == "auto":
+        from opsis.hardware import auto_backend
+
+        backend = auto_backend()
         doc = load_json(source)
     board = copy.deepcopy(validate_storyboard(doc))
     _validate_ids(board)
@@ -889,9 +893,14 @@ def run_worker(
     root, queue_info, board = load_queue(queue_dir)
     root = root.resolve()
     stage = str(queue_info.get("stage") or "video")
-    name = backend_name or queue_info.get("backend") or "wangp-cli"
-    if name == "auto":
-        name = "wangp-cli"
+    from opsis.hardware import resolve_render_backend
+
+    recorded = queue_info.get("backend")
+    recorded_name = str(recorded) if recorded else None
+    if backend_name:
+        name = resolve_render_backend(backend_name, omitted_default="wangp-cli", recorded=recorded_name)
+    else:
+        name = resolve_render_backend(None, omitted_default=recorded_name or "wangp-cli", recorded=recorded_name)
     if stale_minutes <= 0 or not math.isfinite(stale_minutes):
         raise DistributedError("--stale-minutes must be greater than zero")
     if max_shots is not None and max_shots <= 0:

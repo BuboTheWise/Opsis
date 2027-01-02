@@ -180,7 +180,7 @@ def add_distributed_parsers(sub: Any) -> None:
     q.add_argument("--stage", choices=["video", "keyframes"], default="video")
     q.add_argument("--persona", default=None)
     q.add_argument("--look", default=None)
-    q.add_argument("--backend", choices=["mock", "wangp-cli"], default=None,
+    q.add_argument("--backend", choices=["auto", "mock", "wangp-cli"], default=None,
                    help="Default backend for workers (default: wangp-cli)")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=cmd_queue)

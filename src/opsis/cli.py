@@ -309,10 +309,14 @@ def cmd_qa_stats(args: argparse.Namespace) -> int:
 
 
 def _resolve_produce_inputs(args: argparse.Namespace) -> tuple[Path, str, int, Path | None]:
+    from opsis.hardware import auto_backend, resolve_render_backend
+
     target = Path(args.input)
-    backend = args.backend
+    raw_backend = args.backend
     max_attempts = args.max_attempts
     audio = Path(args.audio) if args.audio else None
+    job_backend = None
+    storyboard = target
     if target.suffix == ".json":
         doc = load_json(target)
         if isinstance(doc, dict) and doc.get("schema") == "opsis-job/1":
@@ -320,15 +324,22 @@ def _resolve_produce_inputs(args: argparse.Namespace) -> tuple[Path, str, int, P
             storyboard = Path(job["storyboard"])
             if not storyboard.is_absolute():
                 storyboard = target.parent / storyboard
-            backend = args.backend or job.get("backend", "mock")
+            job_backend = job.get("backend", "mock")
             if args.max_attempts is None:
                 max_attempts = int(job.get("max_attempts", 3))
             if audio is None and job.get("audio"):
                 audio = Path(job["audio"])
                 if not audio.is_absolute():
                     audio = target.parent / audio
-            return storyboard, backend or "mock", int(max_attempts or 3), audio
-    return target, backend or "mock", int(max_attempts or 3), audio
+    if raw_backend == "auto":
+        backend = auto_backend()
+    elif raw_backend:
+        backend = raw_backend
+    elif job_backend:
+        backend = str(job_backend)
+    else:
+        backend = resolve_render_backend(None, omitted_default="mock")
+    return storyboard, backend or "mock", int(max_attempts or 3), audio
 
 
 def cmd_prop_pilot(args: argparse.Namespace) -> int:
@@ -498,15 +509,19 @@ def cmd_produce(args: argparse.Namespace) -> int:
             _print(payload, args.json)
             return 2
         resolved_out_dir = Path(args.out_dir) if args.out_dir else (Path(storyboard).resolve().parent / "renders")
-        if (args.resume or args.rerender is not None) and not args.backend:
+        if not args.backend:
             # Continue with the backend that made the existing clips.
             from opsis.contact_sheet import read_manifest
+            from opsis.hardware import default_backend
 
             doc = load_json(Path(args.input))
             is_job = isinstance(doc, dict) and doc.get("schema") == "opsis-job/1"
             previous = read_manifest(resolved_out_dir / "manifest.json")
-            if not is_job and previous.get("backend") in {"mock", "wangp-cli", "wangp-mcp", "comfyui"}:
-                backend = str(previous["backend"])
+            recorded = previous.get("backend")
+            if (args.resume or args.rerender is not None) and not is_job and recorded in {"mock", "wangp-cli", "wangp-mcp", "comfyui"}:
+                backend = str(recorded)
+            elif default_backend("") and recorded in {"mock", "wangp-cli", "wangp-mcp", "comfyui", "sdcpp"}:
+                backend = str(recorded)
         from opsis.distributed_cli import validate_render_flags
 
         validate_render_flags(args)
@@ -986,8 +1001,19 @@ def cmd_keyframes(args: argparse.Namespace) -> int:
         storyboard, _, _, _ = _resolve_produce_inputs(args) if _is_job(args.input) else (Path(args.input), "", 0, None)
         out = Path(args.out_dir) if args.out_dir else Path(storyboard).resolve().parent / "keyframes"
         from opsis.distributed_cli import validate_render_flags
+        from opsis.hardware import resolve_render_backend
+        from opsis.contact_sheet import read_manifest
 
         validate_render_flags(args)
+        recorded = None
+        previous = read_manifest(out / "manifest.json")
+        if isinstance(previous.get("backend"), str):
+            recorded = str(previous["backend"])
+        backend_name = resolve_render_backend(
+            args.backend,
+            omitted_default="wangp-cli",
+            recorded=recorded,
+        )
         if args.gpus is not None:
             from opsis.distributed import run_multi_gpu
 
@@ -996,7 +1022,7 @@ def cmd_keyframes(args: argparse.Namespace) -> int:
                 out,
                 args.gpus,
                 stage="keyframes",
-                backend_name="wangp-cli" if args.backend == "auto" else args.backend,
+                backend_name=backend_name,
                 profile=args.profile,
                 shot_ids=args.shots,
                 test_count=args.test,
@@ -1011,7 +1037,7 @@ def cmd_keyframes(args: argparse.Namespace) -> int:
             manifest, code = generate_keyframes(
                 storyboard,
                 out,
-                backend_name=args.backend,
+                backend_name=backend_name,
                 shot_ids=args.shots,
                 test_count=args.test,
                 persona=args.persona,
@@ -1304,7 +1330,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("produce", help="Render shots, QA them, retry failures, and assemble")
     p.add_argument("input", help="shots.json or an opsis-job/1 file")
     p.add_argument("--out-dir", default=None, help="Output directory (default: <storyboard-dir>/renders)")
-    p.add_argument("--backend", default=None, choices=["mock", "wangp-cli", "wangp-mcp", "comfyui"])
+    p.add_argument("--backend", default=None, choices=["auto", "mock", "wangp-cli", "wangp-mcp", "comfyui"])
     p.add_argument("--max-attempts", type=int, default=None)
     p.add_argument("--allow-best-effort", action="store_true")
     p.add_argument("--no-ship-on-fail", action="store_true", default=True, help="Default: refuse to ship if any shot fails all attempts")
@@ -1427,7 +1453,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("keyframes", help="Generate one scene still per shot and a contact sheet")
     p.add_argument("input", help="shots.json or an opsis-job/1 file")
     p.add_argument("--out-dir", default=None, help="Output directory (default: <storyboard-dir>/keyframes)")
-    p.add_argument("--backend", default="wangp-cli", choices=["auto", "mock", "wangp-cli"])
+    p.add_argument("--backend", default=None, choices=["auto", "mock", "wangp-cli"])
     p.add_argument("--shots", default=None, metavar="IDS", help="Comma-separated shot ids, for example 017,041")
     p.add_argument("--test", nargs="?", const=3, default=None, type=_positive_int, metavar="N",
                    help="Generate only the first N keyframes (default 3)")
@@ -1464,7 +1490,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("tui", help="Open the Opsis terminal dashboard")
     p.add_argument("input", nargs="?", default="shots.json", help="Storyboard or Opsis job file")
     p.add_argument("--out-dir", default=None)
-    p.add_argument("--backend", default=None, choices=["mock", "wangp-cli", "wangp-mcp", "comfyui"])
+    p.add_argument("--backend", default=None, choices=["auto", "mock", "wangp-cli", "wangp-mcp", "comfyui"])
     p.add_argument("--profile", default=None)
     p.add_argument("--audio", default=None)
     p.add_argument("--quality", default=None, choices=["draft", "fast", "final"])
@@ -1625,6 +1651,7 @@ def cmd_next(args: argparse.Namespace) -> int:
 def cmd_tui(args: argparse.Namespace) -> int:
     from opsis.ui_manifest import load_state
 
+    backend = args.backend
     input_path = Path(args.input).expanduser()
     try:
         resolved_input = input_path.resolve()
@@ -1649,10 +1676,10 @@ def cmd_tui(args: argparse.Namespace) -> int:
                 "input": str(resolved_input),
                 "out_dir": str(out_dir),
                 "profile": args.profile,
-                "backend": args.backend,
+                "backend": backend,
             }),
             profile=args.profile,
-            backend=args.backend,
+            backend=backend,
         )
     except ValueError as exc:
         print(f"opsis tui: {exc}", file=sys.stderr)
@@ -1676,7 +1703,7 @@ def cmd_tui(args: argparse.Namespace) -> int:
     config = {
         "input": str(resolved_input),
         "out_dir": str(out_dir),
-        "backend": args.backend,
+        "backend": backend,
         "profile": args.profile,
         "audio": str(Path(args.audio).expanduser().resolve()) if args.audio else None,
         "quality": args.quality,

@@ -87,6 +87,64 @@ def test_produce_json_includes_detach_and_reattach(tmp_path: Path, capsys) -> No
     assert payload["reattach_command"].startswith("opsis tui ")
 
 
+def _hw_config(tmp_path: Path, monkeypatch, doc: dict) -> Path:
+    config = tmp_path / "opsis-config.json"
+    config.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setenv("OPSIS_CONFIG", str(config))
+    return config
+
+
+def test_where_reports_wangp_render_backend(tmp_path: Path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    wangp = tmp_path / "Wan2GP"
+    wangp.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("OPSIS_HOME", str(Path(__file__).resolve().parent.parent))
+    _hw_config(tmp_path, monkeypatch, {"wangp_dir": str(wangp)})
+    report = discover_paths(create_config=False)
+    assert report["render_backend"] == "wangp-cli"
+    assert report["engine_dir"] == str(wangp.resolve())
+    assert "wangp_dir" in report
+    assert "wangp_dir" not in report["missing"]
+
+
+def test_where_comfyui_does_not_require_wangp(tmp_path: Path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    comfy = tmp_path / "ComfyUI"
+    comfy.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("OPSIS_HOME", str(Path(__file__).resolve().parent.parent))
+    monkeypatch.delenv("OPSIS_WANGP_DIR", raising=False)
+    _hw_config(tmp_path, monkeypatch, {"render_backend": "comfyui", "comfy_dir": str(comfy)})
+    report = discover_paths(create_config=False)
+    assert report["render_backend"] == "comfyui"
+    assert report["engine_dir"] == str(comfy.resolve())
+    assert "wangp_dir" not in report["missing"]
+    assert "comfy_dir" not in report["missing"]
+
+
+def test_where_sdcpp_reports_sdcpp_dir(tmp_path: Path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    engine = tmp_path / "sdcpp"
+    engine.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("OPSIS_HOME", str(Path(__file__).resolve().parent.parent))
+    _hw_config(tmp_path, monkeypatch, {"render_backend": "sdcpp", "sdcpp_dir": str(engine)})
+    report = discover_paths(create_config=False)
+    assert report["render_backend"] == "sdcpp"
+    assert report["engine_dir"] == str(engine.resolve())
+    assert "wangp_dir" not in report["missing"]
+    payload = json.loads(json.dumps(report))
+    text = format_where(payload)
+    assert "engine_dir" in text
+
+
 def test_projects_cli_human_output(tmp_path: Path, monkeypatch, capsys) -> None:
     home = tmp_path / "home"
     home.mkdir()

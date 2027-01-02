@@ -209,6 +209,43 @@ def load_config(path: Path | None = None) -> dict[str, Any] | None:
     return doc if isinstance(doc, dict) else None
 
 
+KNOWN_RENDER_BACKENDS = frozenset({"mock", "wangp-cli", "wangp-mcp", "comfyui", "sdcpp"})
+
+
+def default_backend(fallback: str) -> str:
+    """Return config render_backend when it is a known name, else fallback."""
+    cfg = load_config() or {}
+    value = cfg.get("render_backend")
+    if isinstance(value, str) and value in KNOWN_RENDER_BACKENDS:
+        return value
+    return fallback
+
+
+def auto_backend() -> str:
+    """Resolve --backend auto: installed render_backend, else wangp-cli, never mock."""
+    chosen = default_backend("wangp-cli")
+    return "wangp-cli" if chosen == "mock" else chosen
+
+
+def resolve_render_backend(
+    raw: str | None,
+    *,
+    omitted_default: str,
+    recorded: str | None = None,
+) -> str:
+    """Resolve an explicit, auto, or omitted --backend value."""
+    if raw == "auto":
+        return auto_backend()
+    if raw:
+        return str(raw)
+    configured = default_backend("")
+    if configured:
+        if isinstance(recorded, str) and recorded in KNOWN_RENDER_BACKENDS:
+            return recorded
+        return configured
+    return omitted_default
+
+
 def save_config(selection: dict[str, Any], path: Path | None = None) -> Path:
     target = path or config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -221,10 +258,15 @@ def save_config(selection: dict[str, Any], path: Path | None = None) -> Path:
     }
     # Keep install locations recorded by bootstrap.sh across config rewrites.
     previous = load_config(target) or {}
-    for key in ("install_dir", "wangp_dir"):
-        value = selection.get(key) or previous.get(key)
+    for key in ("install_dir", "wangp_dir", "render_backend", "comfy_dir", "sdcpp_dir"):
+        value = selection.get(key) if selection.get(key) not in (None, "") else previous.get(key)
         if value:
             payload[key] = str(value)
+    models = selection.get("sdcpp_models")
+    if models in (None, "", {}):
+        models = previous.get("sdcpp_models")
+    if models:
+        payload["sdcpp_models"] = models
     if isinstance(previous.get("qa"), dict):
         payload["qa"] = previous["qa"]
     target.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")

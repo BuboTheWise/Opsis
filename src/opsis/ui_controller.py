@@ -142,7 +142,13 @@ def build_command(
 ) -> list[str]:
     step = str(state.get("active_step") or "produce")
     options = state.get("options") or {}
-    backend = str(config.get("backend") or options.get("backend") or "wangp-cli")
+    from opsis.hardware import resolve_render_backend
+
+    raw_backend = config.get("backend") or options.get("backend")
+    backend = resolve_render_backend(
+        str(raw_backend) if raw_backend else None,
+        omitted_default="wangp-cli",
+    )
     quality = str(config.get("quality") or options.get("quality") or "draft")
     project = _project_dir(config)
     out_dir = Path(config["out_dir"]).resolve()

@@ -14,17 +14,17 @@ For the keyframe-first production workflow, measured render times, prompting les
 
 Do not assume where Opsis, Melos, WanGP, or a project live. Step 1 is always path discovery.
 
-1. **Discover:** `opsis where --json`. Read `opsis_home`, `venv_bin`, `skills_dir`, `wangp_dir`, `melos_home`, `cli_version`, and `project_roots`. If `ok` is false or `missing` is non-empty, stop and follow `next_actions`. If the CLI is older than `min_cli_version` or the install is stale, run the `update_command` fish line. Do not guess a home path.
+1. **Discover:** `opsis where --json`. Read `opsis_home`, `venv_bin`, `skills_dir`, `wangp_dir`, `render_backend`, `engine_dir`, `melos_home`, `cli_version`, and `project_roots`. If `ok` is false or `missing` is non-empty, stop and follow `next_actions`. Do not stop only because `wangp_dir` is absent; use `render_backend` and `engine_dir` for the installed engine. If the CLI is older than `min_cli_version` or the install is stale, run the `update_command` fish line. Do not guess a home path.
 2. **Preflight:** before a long job run `opsis doctor --json`. Fix any FAIL using the hint. If Ollama models are still loaded, start produce so Opsis can unload them.
 3. **Find work:** `opsis projects --json` lists `shots.json` files under those project roots. If the list is empty, build one with `opsis storyboard`.
 4. **Plan:** `opsis storyboard --melos-manifest manifest.json --out shots.json --json` (or `--audio track.mp3`). For a recurring character: `opsis persona pull claudia` (Claudia is also bundled, so this works offline).
-5. **Keyframes + contact sheet:** `opsis keyframes shots.json --backend wangp-cli --json`. Hero-prop shots run prop QA by default. Use `--no-prop-qa` to skip it, or `--prop-qa` to check every shot that declares props. Review `keyframes/contact-sheet.jpg` and `keyframes/prop-review.png`. Existing stills are skipped. Regenerate selected stills with `opsis keyframes shots.json --shots 017,041 --overwrite --json`. Use `--test 3` for a short trial. `opsis produce` refuses to start when an i2v shot has no keyframe. `opsis lint shots.json` and `opsis doctor --storyboard shots.json` report the missing stills.
-6. **Draft + contact sheet:** `opsis produce shots.json --out-dir runs/draft --backend wangp-cli --audio track.mp3 --quality draft --allow-best-effort --json`. Review `runs/draft/contact-sheet.jpg`. Pass `--allow-t2v-fallback` only when a text-to-video render without identity anchors is intentional.
+5. **Keyframes + contact sheet:** `opsis keyframes shots.json --backend auto --json`. Hero-prop shots run prop QA by default. Use `--no-prop-qa` to skip it, or `--prop-qa` to check every shot that declares props. Review `keyframes/contact-sheet.jpg` and `keyframes/prop-review.png`. Existing stills are skipped. Regenerate selected stills with `opsis keyframes shots.json --shots 017,041 --overwrite --json`. Use `--test 3` for a short trial. `opsis produce` refuses to start when an i2v shot has no keyframe. `opsis lint shots.json` and `opsis doctor --storyboard shots.json` report the missing stills.
+6. **Draft + contact sheet:** `opsis produce shots.json --out-dir runs/draft --backend auto --audio track.mp3 --quality draft --allow-best-effort --json`. Review `runs/draft/contact-sheet.jpg`. Pass `--allow-t2v-fallback` only when a text-to-video render without identity anchors is intentional.
 7. **Surgical rerender or full production cut:**
    - Fix selected shots in place: `opsis produce shots.json --out-dir runs/draft --rerender 017,041 --json`.
-   - Full production cut: `opsis produce shots.json --out-dir runs/final --backend wangp-cli --audio track.mp3 --quality final --json`. Keyframes are picked up automatically.
+   - Full production cut: `opsis produce shots.json --out-dir runs/final --backend auto --audio track.mp3 --quality final --json`. Keyframes are picked up automatically.
    - Interrupted or failed run: `opsis produce shots.json --out-dir runs/final --resume --json`. This renders only missing or failed shots.
-- Chained scenes: before the first full run, `opsis produce shots.json --backend wangp-cli --quality draft --pilot`. It renders the first chained scene, prints QA, wall time, and a projected full-run time, then asks before continuing. `--yes` skips the prompt. Draft chained windows stay on the draft model (`wan2.2-ti2v-5b` unless a shot names another `draft_model`). A continuation that fails `BLACK_FRAMES` or `INVALID_VIDEO` retries as last-frame image-to-video on that same model.
+- Chained scenes: before the first full run, `opsis produce shots.json --backend auto --quality draft --pilot`. It renders the first chained scene, prints QA, wall time, and a projected full-run time, then asks before continuing. `--yes` skips the prompt. Draft chained windows stay on the draft model (`wan2.2-ti2v-5b` unless a shot names another `draft_model`). A continuation that fails `BLACK_FRAMES` or `INVALID_VIDEO` retries as last-frame image-to-video on that same model.
 
 Every later command uses the paths from `opsis where --json`. Answer progress questions with `opsis status --json`. Show the user the `contact-sheet.jpg` after draft, keyframes, and the final cut. Use `opsis clean --dry-run` before deleting leftover failed attempts.
 
@@ -56,7 +56,7 @@ On `bc250-16g`, prefer Wan 2.2 TI2V-5B at 480p-704p. `opsis produce` unloads Oll
 
 ## 16 GB orchestrator to remote 24 GB GPU
 
-On a `cpu-orchestrator` host, build and check the storyboard locally. Send `shots.json` to the 24 GB GPU node and run `opsis produce` there with `--backend wangp-cli`. Pass `--ollama-url` for the Ollama server on that GPU node so VRAM is freed before WanGP loads. Copy back `final.mp4` and `manifest.json` only after `status` is `passed`.
+On a `cpu-orchestrator` host, build and check the storyboard locally. Send `shots.json` to the 24 GB GPU node and run `opsis produce` there with `--backend auto`. Pass `--ollama-url` for the Ollama server on that GPU node so VRAM is freed before WanGP loads. Copy back `final.mp4` and `manifest.json` only after `status` is `passed`.
 
 ## Distributed rendering
 
@@ -64,10 +64,10 @@ Check the machine with `opsis capabilities --json`. Prefer the shared-folder que
 
 1. **Create:** `opsis queue init shots.json --dir /mnt/shared/job --audio track.mp3 --quality final --json` (add `--stage keyframes` for stills).
 2. **Render:** run one worker on each machine:
-   - Pure Pithos swarm (for example three 16 GB BC-250 boxes): `opsis worker /mnt/shared/job --backend wangp-cli --profile bc250-16g --capable-only --allow-5b-fallback --json`.
-   - Hybrid swarm: BC-250 boxes run `opsis worker /mnt/shared/job --backend wangp-cli --profile bc250-16g --capable-only --json`; the 24 GB desktop runs `opsis worker /mnt/shared/job --backend wangp-cli --capable-only --json`.
-   - Fixed split without a shared folder: run `opsis produce shots.json --backend wangp-cli --profile bc250-16g --allow-5b-fallback --shard 1/3` (then `2/3`, `3/3`) with separate output directories. The same `--shard` works for `opsis keyframes`. Combine the `shots/` folders and `shard-*.json` receipts, then run `opsis assemble`.
-   - Dual-GPU machine: `opsis produce shots.json --backend wangp-cli --gpus 0,1 --json` or `opsis keyframes shots.json --backend wangp-cli --gpus 0,1 --json`.
+   - Pure Pithos swarm (for example three 16 GB BC-250 boxes): `opsis worker /mnt/shared/job --backend auto --profile bc250-16g --capable-only --allow-5b-fallback --json`.
+   - Hybrid swarm: BC-250 boxes run `opsis worker /mnt/shared/job --backend auto --profile bc250-16g --capable-only --json`; the 24 GB desktop runs `opsis worker /mnt/shared/job --backend auto --capable-only --json`.
+   - Fixed split without a shared folder: run `opsis produce shots.json --backend auto --profile bc250-16g --allow-5b-fallback --shard 1/3` (then `2/3`, `3/3`) with separate output directories. The same `--shard` works for `opsis keyframes`. Combine the `shots/` folders and `shard-*.json` receipts, then run `opsis assemble`.
+   - Dual-GPU machine: `opsis produce shots.json --backend auto --gpus 0,1 --json` or `opsis keyframes shots.json --backend auto --gpus 0,1 --json`.
 3. **Check:** `opsis queue status /mnt/shared/job --json`. Rerun a worker to retry failed shots.
 4. **Finish:** `opsis queue finish /mnt/shared/job --json`. Review `renders/contact-sheet.jpg` (or `keyframes/contact-sheet.jpg`).
 
@@ -75,13 +75,13 @@ Check the machine with `opsis capabilities --json`. Prefer the shared-folder que
 
 Before a full-song render, check a few shots:
 
-- `opsis produce shots.json --out-dir runs/preview --backend wangp-cli --test --json` renders the first 3 shots.
-- `opsis produce shots.json --out-dir runs/preview --backend wangp-cli --test 1 --json` renders the first shot.
-- `opsis produce shots.json --out-dir runs/preview --backend wangp-cli --shots 001,010,032 --json` renders those shot IDs.
+- `opsis produce shots.json --out-dir runs/preview --backend auto --test --json` renders the first 3 shots.
+- `opsis produce shots.json --out-dir runs/preview --backend auto --test 1 --json` renders the first shot.
+- `opsis produce shots.json --out-dir runs/preview --backend auto --shots 001,010,032 --json` renders those shot IDs.
 
 Render quality (`--quality`, default `final`):
 
-- `--quality draft`: 832x480, 12 steps, 16 fps, max 81 frames (~5 s). Use for smoke tests, e.g. `opsis produce shots.json --backend wangp-cli --quality draft --test 1`.
+- `--quality draft`: 832x480, 12 steps, 16 fps, max 81 frames (~5 s). Use for smoke tests, e.g. `opsis produce shots.json --backend auto --quality draft --test 1`.
 - `--quality fast`: 832x480, 20 steps, 16 fps, max 129 frames.
 - `--quality final`: storyboard resolution, 25 steps, 16 fps, max 129 frames.
 
@@ -92,7 +92,7 @@ Wan 2.2 frames are counted at 16 fps so a 5–8 s shot fits one 129-frame window
 ## Personas, looks, and acting beats
 
 1. Claudia is bundled with Opsis and works offline: `opsis persona list` shows `claudia (bundled)` right after install. `opsis persona pull claudia` refreshes her from claudia.gallery, and if the site is unreachable it installs the bundled copy instead. Check her with `opsis persona show claudia --json`. The bundle lives in `src/opsis/data/personas/claudia/` (persona, canon, attribution, face sheet, and face-and-body sheet). Claudia is an open character by anabology (https://claudia.gallery).
-2. Render with the persona: `opsis produce shots.json --backend wangp-cli --persona claudia --out-dir runs/preview --test --json`.
+2. Render with the persona: `opsis produce shots.json --backend auto --persona claudia --out-dir runs/preview --test --json`.
 3. Change the default wardrobe with `--look <name>`. A shot's own `look` or `wardrobe` still wins, so a hero sequence keeps its outfit.
 4. `"persona": null` on a shot means the persona is not in that shot.
 5. `acting_beats` on a shot is a short list of micro-acting directions (gaze, eyebrow, head tilt, pause). Opsis appends them to the prompt.
