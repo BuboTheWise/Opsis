@@ -118,9 +118,21 @@ def _backend(
     render_manifest: dict[str, Any] | None,
     job: dict[str, Any] | None,
 ) -> str:
+    from opsis.hardware import KNOWN_RENDER_BACKENDS, default_backend, resolve_render_backend
+
+    recorded = (render_manifest or {}).get("backend")
+    recorded_name = str(recorded) if recorded in KNOWN_RENDER_BACKENDS or recorded in VALID_BACKENDS else None
+    if backend == "auto":
+        return resolve_render_backend("auto", omitted_default="wangp-cli")
     if backend:
         return str(backend)
-    recorded = (render_manifest or {}).get("backend")
+    configured = default_backend("")
+    if configured:
+        if recorded_name:
+            return recorded_name
+        if job is not None and job.get("backend"):
+            return str(job.get("backend"))
+        return configured
     if recorded in VALID_BACKENDS:
         return str(recorded)
     if job is not None:

@@ -918,9 +918,9 @@ def generate_keyframes(
         shard_pair = parse_shard(shard)
         shard_ids = {str(s["id"]) for s in shard_shots(board["shots"], shard_pair)}
         selected = [s for s in selected if str(s["id"]) in shard_ids]
-    name = backend_name or "wangp-cli"
-    if name == "auto":
-        name = "wangp-cli"
+    from opsis.hardware import resolve_render_backend
+
+    name = resolve_render_backend(backend_name, omitted_default="wangp-cli")
     if name not in {"mock", "wangp-cli"}:
         raise ValueError("keyframes backend must be mock or wangp-cli")
     out = Path(out_dir) if out_dir is not None else storyboard_dir / "keyframes"
